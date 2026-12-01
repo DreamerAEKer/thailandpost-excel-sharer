@@ -63,20 +63,36 @@ const NUMERIC_DMY_RE =
 const ISO_YMD_RE =
   /(\d{4})[/\-](\d{1,2})[/\-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
 
+let activeMode = "single"; // "single" | "merge"
 let uploadedFile = null;
 let uploadedBytes = null;
+let regState = null; // { file, rows }
+let emsState = null; // { file, rows }
+let mergedBytes = null;
 let latestAnalysis = null;
 
 const el = {
   receiptInput: document.getElementById("receiptInput"),
   tagInput: document.getElementById("tagInput"),
+  receiptDateInput: document.getElementById("receiptDateInput"),
   templateSelect: document.getElementById("templateSelect"),
   customNameInput: document.getElementById("customNameInput"),
   filenamePreview: document.getElementById("filenamePreview"),
   btnCopyReceipt: document.getElementById("btnCopyReceipt"),
+  tagPills: document.querySelectorAll(".tag-pill"),
+  tabSingleMode: document.getElementById("tabSingleMode"),
+  tabMergeMode: document.getElementById("tabMergeMode"),
+  singleModePanel: document.getElementById("singleModePanel"),
+  mergeModePanel: document.getElementById("mergeModePanel"),
   dropZone: document.getElementById("dropZone"),
   fileInput: document.getElementById("fileInput"),
   selectedFileInfo: document.getElementById("selectedFileInfo"),
+  dropZoneReg: document.getElementById("dropZoneReg"),
+  fileInputReg: document.getElementById("fileInputReg"),
+  selectedRegInfo: document.getElementById("selectedRegInfo"),
+  dropZoneEms: document.getElementById("dropZoneEms"),
+  fileInputEms: document.getElementById("fileInputEms"),
+  selectedEmsInfo: document.getElementById("selectedEmsInfo"),
   remarkPanel: document.getElementById("remarkPanel"),
   remarkText: document.getElementById("remarkText"),
   btnCopyNote: document.getElementById("btnCopyNote"),
@@ -109,6 +125,7 @@ function collapseEmptyTokens(stem) {
 }
 
 function getFileExtension() {
+  if (activeMode === "merge") return ".xlsx";
   if (!uploadedFile || !uploadedFile.name) return ".xlsx";
   const idx = uploadedFile.name.lastIndexOf(".");
   if (idx === -1) return ".xlsx";
@@ -116,8 +133,17 @@ function getFileExtension() {
   return [".xlsx", ".xls", ".xlsm", ".csv"].includes(ext) ? ext : ".xlsx";
 }
 
+function getSelectedDate() {
+  const raw = el.receiptDateInput?.value || "";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (m) {
+    return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+  }
+  return new Date();
+}
+
 function formatTargetFilename() {
-  const now = new Date();
+  const now = getSelectedDate();
   const dd = String(now.getDate()).padStart(2, "0");
   const mm = String(now.getMonth() + 1).padStart(2, "0");
   const yyyy = String(now.getFullYear());
@@ -407,32 +433,14 @@ function analyzeRows(rows, filename) {
   }
 
   if (issues.length > 0) {
-    const shown = issues.slice(0, 10);
-    const extra = issues.length - shown.length;
-    const summaryLines = [
-      `⚠️ หมายเหตุ: ไฟล์นี้มีเหตุดังกล่าว (${issues.length} รายการ):`,
-      ...shown.map((item) => `• ${item}`),
-    ];
-    if (extra > 0) summaryLines.push(`... และอีก ${extra} รายการ`);
-
-    const copyLines = [
-      `หมายเหตุ: ไฟล์ ${filename} พบสถานะรับฝาก/ใส่ของลงถุงผิดปกติ (${issues.length} รายการ)`,
-      ...shown.map((item) => `- ${item}`),
-    ];
-    if (extra > 0) copyLines.push(`... และอีก ${extra} รายการ`);
-
-    return {
-      hasIssue: true,
-      totalItems,
-      summaryText: summaryLines.join("\n"),
-      copyableNote: copyLines.join("\n"),
-    };
+    return formatIssuesResult(issues, totalItems, filename);
   }
 
   if (totalItems > 0) {
     return {
       hasIssue: false,
       totalItems,
+      issues: [],
       summaryText: `✅ ตรวจสอบสถานะแล้ว (${totalItems} รายการ): พบรับฝากและใส่ของลงถุงตามลำดับปกติ`,
       copyableNote: "",
     };
@@ -441,9 +449,59 @@ function analyzeRows(rows, filename) {
   return {
     hasIssue: false,
     totalItems: 0,
+    issues: [],
     summaryText: "ℹ️ ไม่พบข้อมูลรายการสถานะในไฟล์นี้",
     copyableNote: "",
   };
+}
+
+function formatIssuesResult(issues, totalItems, filename) {
+  const shown = issues.slice(0, 10);
+  const extra = issues.length - shown.length;
+  const summaryLines = [
+    `⚠️ หมายเหตุ: ไฟล์นี้มีเหตุดังกล่าว (${issues.length} รายการ):`,
+    ...shown.map((item) => `• ${item}`),
+  ];
+  if (extra > 0) summaryLines.push(`... และอีก ${extra} รายการ`);
+
+  const copyLines = [
+    `หมายเหตุ: ไฟล์ ${filename} พบสถานะรับฝาก/ใส่ของลงถุงผิดปกติ (${issues.length} รายการ)`,
+    ...shown.map((item) => `- ${item}`),
+  ];
+  if (extra > 0) copyLines.push(`... และอีก ${extra} รายการ`);
+
+  return {
+    hasIssue: true,
+    totalItems,
+    issues,
+    summaryText: summaryLines.join("\n"),
+    copyableNote: copyLines.join("\n"),
+  };
+}
+
+function buildMergedWorkbookBytes(regRows, emsRows) {
+  const aoa = [];
+  if (regRows && regRows.length > 0) {
+    aoa.push(["=== ลงทะเบียน ==="]);
+    for (const row of regRows) {
+      aoa.push(row);
+    }
+  }
+  if (regRows && regRows.length > 0 && emsRows && emsRows.length > 0) {
+    aoa.push([]);
+    aoa.push([]);
+  }
+  if (emsRows && emsRows.length > 0) {
+    aoa.push(["=== EMS ==="]);
+    for (const row of emsRows) {
+      aoa.push(row);
+    }
+  }
+  const wb = window.XLSX.utils.book_new();
+  const ws = window.XLSX.utils.aoa_to_sheet(aoa);
+  window.XLSX.utils.book_append_sheet(wb, ws, "รวมรายการ");
+  const out = window.XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  return new Uint8Array(out);
 }
 
 function renderAnalysis(result) {
@@ -461,6 +519,24 @@ function renderAnalysis(result) {
   el.btnCopyNote.disabled = !result.copyableNote;
 }
 
+async function readWorkbookRows(file) {
+  const buffer = await file.arrayBuffer();
+  const workbook = window.XLSX.read(buffer, { type: "array", cellDates: true });
+  const firstSheetName = workbook.SheetNames[0];
+  const sheet = workbook.Sheets[firstSheetName];
+  const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+  return { buffer, rows };
+}
+
+function updateActionButtonsState() {
+  const ready =
+    activeMode === "single"
+      ? Boolean(uploadedBytes && uploadedFile)
+      : Boolean(mergedBytes && (regState || emsState));
+  el.btnDownload.disabled = !ready;
+  el.btnShare.disabled = !ready;
+}
+
 async function handleSelectedFile(file) {
   if (!file) return;
   if (!window.XLSX) {
@@ -469,20 +545,16 @@ async function handleSelectedFile(file) {
   }
 
   try {
-    const buffer = await file.arrayBuffer();
+    const { buffer, rows } = await readWorkbookRows(file);
     uploadedFile = file;
     uploadedBytes = buffer;
 
     const targetName = formatTargetFilename();
     el.selectedFileInfo.textContent = `ไฟล์ที่เลือก: ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB)`;
+    el.dropZone.classList.add("has-file");
     el.filenamePreview.textContent = targetName;
-    el.btnDownload.disabled = false;
-    el.btnShare.disabled = false;
+    updateActionButtonsState();
 
-    const workbook = window.XLSX.read(buffer, { type: "array", cellDates: true });
-    const firstSheetName = workbook.SheetNames[0];
-    const sheet = workbook.Sheets[firstSheetName];
-    const rows = window.XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
     const result = analyzeRows(rows, targetName);
     renderAnalysis(result);
 
@@ -491,56 +563,188 @@ async function handleSelectedFile(file) {
     renderAnalysis({
       hasIssue: false,
       totalItems: 0,
+      issues: [],
       summaryText: `ไม่สามารถอ่านไฟล์เพื่อตรวจสอบสถานะได้: ${err.message || err}`,
       copyableNote: "",
     });
   }
 }
 
+async function handleMergeFile(slot, file) {
+  if (!file) return;
+  if (!window.XLSX) {
+    el.statusLine.textContent = "⚠️ กำลังโหลดตัวอ่าน Excel กรุณารอสักครู่แล้วลองใหม่อีกครั้ง";
+    return;
+  }
+
+  try {
+    const { rows } = await readWorkbookRows(file);
+    const infoText = `${file.name} (${rows.length} แถว)`;
+    if (slot === "reg") {
+      regState = { file, rows };
+      el.selectedRegInfo.textContent = `✅ ${infoText}`;
+      el.dropZoneReg.classList.add("has-file");
+    } else {
+      emsState = { file, rows };
+      el.selectedEmsInfo.textContent = `✅ ${infoText}`;
+      el.dropZoneEms.classList.add("has-file");
+    }
+    refreshMergeState();
+  } catch (err) {
+    renderAnalysis({
+      hasIssue: false,
+      totalItems: 0,
+      issues: [],
+      summaryText: `ไม่สามารถอ่านไฟล์ได้: ${err.message || err}`,
+      copyableNote: "",
+    });
+  }
+}
+
+function refreshMergeState() {
+  const targetName = formatTargetFilename();
+  el.filenamePreview.textContent = targetName;
+
+  if (!regState && !emsState) {
+    mergedBytes = null;
+    updateActionButtonsState();
+    renderAnalysis({
+      hasIssue: false,
+      totalItems: 0,
+      issues: [],
+      summaryText: "ยังไม่มีการตรวจสอบไฟล์ (กรุณาเลือกไฟล์ลงทะเบียนและ/หรือไฟล์ EMS)",
+      copyableNote: "",
+    });
+    return;
+  }
+
+  mergedBytes = buildMergedWorkbookBytes(regState?.rows || null, emsState?.rows || null);
+  updateActionButtonsState();
+
+  const resReg = regState ? analyzeRows(regState.rows, targetName) : null;
+  const resEms = emsState ? analyzeRows(emsState.rows, targetName) : null;
+
+  const combinedIssues = [
+    ...(resReg?.issues || []).map((x) => `[ลงทะเบียน] ${x}`),
+    ...(resEms?.issues || []).map((x) => `[EMS] ${x}`),
+  ];
+  const totalItems = (resReg?.totalItems || 0) + (resEms?.totalItems || 0);
+
+  if (combinedIssues.length > 0) {
+    renderAnalysis(formatIssuesResult(combinedIssues, totalItems, targetName));
+  } else if (totalItems > 0) {
+    renderAnalysis({
+      hasIssue: false,
+      totalItems,
+      issues: [],
+      summaryText: `✅ ตรวจสอบสถานะแล้ว (${totalItems} รายการ): พบรับฝากและใส่ของลงถุงตามลำดับปกติ`,
+      copyableNote: "",
+    });
+  } else {
+    renderAnalysis({
+      hasIssue: false,
+      totalItems: 0,
+      issues: [],
+      summaryText: "ℹ️ ไม่พบข้อมูลรายการสถานะในไฟล์ที่เลือก",
+      copyableNote: "",
+    });
+  }
+
+  if (regState && emsState) {
+    el.statusLine.textContent = `✅ รวมไฟล์ลงทะเบียน + EMS เรียบร้อย พร้อมดาวน์โหลดเป็น "${targetName}"`;
+  } else if (regState) {
+    el.statusLine.textContent = `📄 โหลดไฟล์ลงทะเบียนแล้ว (เพิ่มไฟล์ EMS เพื่อรวมเป็นไฟล์เดียว หรือดาวน์โหลดได้เลย)`;
+  } else {
+    el.statusLine.textContent = `⚡ โหลดไฟล์ EMS แล้ว (เพิ่มไฟล์ลงทะเบียนเพื่อรวมเป็นไฟล์เดียว หรือดาวน์โหลดได้เลย)`;
+  }
+}
+
+function setMode(mode) {
+  activeMode = mode === "merge" ? "merge" : "single";
+  const isMerge = activeMode === "merge";
+
+  el.tabSingleMode.classList.toggle("active", !isMerge);
+  el.tabSingleMode.setAttribute("aria-selected", String(!isMerge));
+  el.tabMergeMode.classList.toggle("active", isMerge);
+  el.tabMergeMode.setAttribute("aria-selected", String(isMerge));
+
+  el.singleModePanel.hidden = isMerge;
+  el.mergeModePanel.hidden = !isMerge;
+
+  updatePreviewAndSave();
+  updateActionButtonsState();
+  if (isMerge) {
+    refreshMergeState();
+  }
+}
+
+function updateTagPillsUI() {
+  const current = el.tagInput.value.trim().toUpperCase();
+  el.tagPills.forEach((pill) => {
+    const tag = (pill.dataset.tag || "").toUpperCase();
+    pill.classList.toggle("active", current === tag);
+  });
+}
+
 function updatePreviewAndSave() {
   const key = el.templateSelect.value;
   el.customNameInput.disabled = key !== "custom";
   el.filenamePreview.textContent = formatTargetFilename();
+  updateTagPillsUI();
 
   localStorage.setItem(STORAGE_KEYS.tag, el.tagInput.value);
   localStorage.setItem(STORAGE_KEYS.template, key);
   localStorage.setItem(STORAGE_KEYS.recipient, el.recipientInput.value);
 }
 
-function downloadRenamedFile() {
-  if (!uploadedBytes || !uploadedFile) return;
+function getExportPayload() {
   const targetName = formatTargetFilename();
-  const blob = new Blob([uploadedBytes], {
-    type: uploadedFile.type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
+  if (activeMode === "merge") {
+    if (!mergedBytes) return null;
+    return {
+      bytes: mergedBytes,
+      mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      targetName,
+    };
+  }
+  if (!uploadedBytes || !uploadedFile) return null;
+  return {
+    bytes: uploadedBytes,
+    mime: uploadedFile.type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    targetName,
+  };
+}
+
+function downloadRenamedFile() {
+  const payload = getExportPayload();
+  if (!payload) return;
+  const blob = new Blob([payload.bytes], { type: payload.mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = targetName;
+  a.download = payload.targetName;
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 
   const recipient = el.recipientInput.value.trim() || "ผู้รับที่ตั้งไว้";
-  el.statusLine.textContent = `⬇️ ดาวน์โหลดไฟล์ "${targetName}" แล้ว — นำไปวางส่งในแชทของ "${recipient}" ใน LINE ได้เลยครับ`;
+  el.statusLine.textContent = `⬇️ ดาวน์โหลดไฟล์ "${payload.targetName}" แล้ว — นำไปวางส่งในแชทของ "${recipient}" ใน LINE ได้เลยครับ`;
 }
 
 async function shareRenamedFile() {
-  if (!uploadedBytes || !uploadedFile) return;
-  const targetName = formatTargetFilename();
-  const fileObj = new File([uploadedBytes], targetName, {
-    type: uploadedFile.type || "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  });
+  const payload = getExportPayload();
+  if (!payload) return;
+  const fileObj = new File([payload.bytes], payload.targetName, { type: payload.mime });
 
   if (navigator.canShare && navigator.canShare({ files: [fileObj] })) {
     try {
       await navigator.share({
         files: [fileObj],
-        title: targetName,
-        text: latestAnalysis?.copyableNote || `ส่งไฟล์ ${targetName}`,
+        title: payload.targetName,
+        text: latestAnalysis?.copyableNote || `ส่งไฟล์ ${payload.targetName}`,
       });
-      el.statusLine.textContent = `📤 เปิดหน้าต่างแชร์ไฟล์ "${targetName}" แล้ว`;
+      el.statusLine.textContent = `📤 เปิดหน้าต่างแชร์ไฟล์ "${payload.targetName}" แล้ว`;
       return;
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -564,6 +768,35 @@ function openLineWithNote() {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+function bindDropZone(zoneEl, inputEl, onFile) {
+  zoneEl.addEventListener("click", () => inputEl.click());
+  zoneEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      inputEl.click();
+    }
+  });
+
+  inputEl.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) onFile(file);
+  });
+
+  zoneEl.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    zoneEl.classList.add("drag-over");
+  });
+  zoneEl.addEventListener("dragleave", () => {
+    zoneEl.classList.remove("drag-over");
+  });
+  zoneEl.addEventListener("drop", (e) => {
+    e.preventDefault();
+    zoneEl.classList.remove("drag-over");
+    const file = e.dataTransfer?.files?.[0];
+    if (file) onFile(file);
+  });
+}
+
 function initApp() {
   const savedTag = localStorage.getItem(STORAGE_KEYS.tag);
   const savedTemplate = localStorage.getItem(STORAGE_KEYS.template);
@@ -576,14 +809,36 @@ function initApp() {
       : "intl";
   el.recipientInput.value = savedRecipient !== null ? savedRecipient : "วิยะดา 🌹 ผช.ปณ.กลาง";
 
-  updatePreviewAndSave();
+  const today = new Date();
+  const yyyy = today.getFullYear();
+  const mm = String(today.getMonth() + 1).padStart(2, "0");
+  const dd = String(today.getDate()).padStart(2, "0");
+  el.receiptDateInput.value = `${yyyy}-${mm}-${dd}`;
 
-  [el.receiptInput, el.tagInput, el.templateSelect, el.customNameInput, el.recipientInput].forEach(
-    (node) => {
-      node.addEventListener("input", updatePreviewAndSave);
-      node.addEventListener("change", updatePreviewAndSave);
-    }
-  );
+  updatePreviewAndSave();
+  updateActionButtonsState();
+
+  [
+    el.receiptInput,
+    el.tagInput,
+    el.receiptDateInput,
+    el.templateSelect,
+    el.customNameInput,
+    el.recipientInput,
+  ].forEach((node) => {
+    node.addEventListener("input", updatePreviewAndSave);
+    node.addEventListener("change", updatePreviewAndSave);
+  });
+
+  el.tagPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      el.tagInput.value = pill.dataset.tag || "";
+      updatePreviewAndSave();
+    });
+  });
+
+  el.tabSingleMode.addEventListener("click", () => setMode("single"));
+  el.tabMergeMode.addEventListener("click", () => setMode("merge"));
 
   el.btnCopyReceipt.addEventListener("click", async () => {
     const val = el.receiptInput.value.trim();
@@ -598,32 +853,9 @@ function initApp() {
     el.statusLine.textContent = "📋 คัดลอกข้อความหมายเหตุลงคลิปบอร์ดแล้ว";
   });
 
-  el.dropZone.addEventListener("click", () => el.fileInput.click());
-  el.dropZone.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      el.fileInput.click();
-    }
-  });
-
-  el.fileInput.addEventListener("change", (e) => {
-    const file = e.target.files?.[0];
-    if (file) handleSelectedFile(file);
-  });
-
-  el.dropZone.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    el.dropZone.classList.add("drag-over");
-  });
-  el.dropZone.addEventListener("dragleave", () => {
-    el.dropZone.classList.remove("drag-over");
-  });
-  el.dropZone.addEventListener("drop", (e) => {
-    e.preventDefault();
-    el.dropZone.classList.remove("drag-over");
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleSelectedFile(file);
-  });
+  bindDropZone(el.dropZone, el.fileInput, handleSelectedFile);
+  bindDropZone(el.dropZoneReg, el.fileInputReg, (file) => handleMergeFile("reg", file));
+  bindDropZone(el.dropZoneEms, el.fileInputEms, (file) => handleMergeFile("ems", file));
 
   el.btnDownload.addEventListener("click", downloadRenamedFile);
   el.btnShare.addEventListener("click", shareRenamedFile);

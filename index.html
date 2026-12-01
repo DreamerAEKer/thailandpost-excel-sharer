@@ -53,7 +53,16 @@
           </div>
 
           <label for="tagInput">หัวข้อ / ชื่อลูกค้า</label>
-          <input id="tagInput" type="text" placeholder="เช่น TLT" autocomplete="off" />
+          <div class="input-with-actions">
+            <input id="tagInput" type="text" placeholder="เช่น TLT หรือ TIB" autocomplete="off" />
+            <div class="tag-pills" aria-label="เลือกหัวข้อด่วน">
+              <button type="button" class="tag-pill" data-tag="TLT">TLT (ลีสซิ่ง)</button>
+              <button type="button" class="tag-pill" data-tag="TIB">TIB (อินชัวรันซ์)</button>
+            </div>
+          </div>
+
+          <label for="receiptDateInput">วันที่ใบรับเงิน</label>
+          <input id="receiptDateInput" type="date" />
 
           <label for="templateSelect">รูปแบบชื่อไฟล์</label>
           <select id="templateSelect">
@@ -81,16 +90,58 @@
       <section class="card">
         <h2 class="card-title">2. อัปโหลด / ลากวางไฟล์ Excel เพื่อเปลี่ยนชื่อและตรวจสอบสถานะ</h2>
 
-        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="เลือกหรือลากไฟล์ Excel มาวาง">
-          <input
-            id="fileInput"
-            type="file"
-            accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
-            hidden
-          />
-          <div class="drop-icon">📄</div>
-          <div class="drop-title">ลากไฟล์ Excel (.xlsx / .xls / .csv) มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
-          <div class="drop-hint" id="selectedFileInfo">ยังไม่ได้เลือกไฟล์</div>
+        <div class="mode-tabs" role="tablist" aria-label="โหมดจัดการไฟล์ Excel">
+          <button type="button" id="tabSingleMode" class="mode-tab active" role="tab" aria-selected="true">
+            📄 โหมดไฟล์เดี่ยว
+          </button>
+          <button type="button" id="tabMergeMode" class="mode-tab" role="tab" aria-selected="false">
+            🧩 โหมดรวมไฟล์ (ลงทะเบียน + EMS)
+          </button>
+        </div>
+
+        <div id="singleModePanel">
+          <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="เลือกหรือลากไฟล์ Excel มาวาง">
+            <input
+              id="fileInput"
+              type="file"
+              accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+              hidden
+            />
+            <div class="drop-icon">📄</div>
+            <div class="drop-title">ลากไฟล์ Excel (.xlsx / .xls / .csv) มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
+            <div class="drop-hint" id="selectedFileInfo">ยังไม่ได้เลือกไฟล์</div>
+          </div>
+        </div>
+
+        <div id="mergeModePanel" class="merge-panel" hidden>
+          <div class="merge-grid">
+            <div id="dropZoneReg" class="drop-zone drop-zone-compact" tabindex="0" role="button" aria-label="เลือกไฟล์ลงทะเบียน">
+              <input
+                id="fileInputReg"
+                type="file"
+                accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                hidden
+              />
+              <div class="drop-icon">📮</div>
+              <div class="drop-title">1. ไฟล์ลงทะเบียน (ช่วงบน)</div>
+              <div class="drop-hint" id="selectedRegInfo">ยังไม่ได้เลือกไฟล์ลงทะเบียน</div>
+            </div>
+
+            <div id="dropZoneEms" class="drop-zone drop-zone-compact" tabindex="0" role="button" aria-label="เลือกไฟล์ EMS">
+              <input
+                id="fileInputEms"
+                type="file"
+                accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+                hidden
+              />
+              <div class="drop-icon">⚡</div>
+              <div class="drop-title">2. ไฟล์ EMS (ช่วงล่าง เว้น 2 บรรทัด)</div>
+              <div class="drop-hint" id="selectedEmsInfo">ยังไม่ได้เลือกไฟล์ EMS</div>
+            </div>
+          </div>
+          <p class="merge-tip">
+            ระบบจะนำไฟล์ <strong>ลงทะเบียน</strong> ไว้ด้านบน เว้น 2 บรรทัด แล้วต่อด้วย <strong>EMS</strong> ด้านล่างเป็นไฟล์เดียว (.xlsx) และตรวจสถานะรับฝาก/ใส่ของลงถุงให้ทั้งคู่
+          </p>
         </div>
 
         <div id="remarkPanel" class="remark-panel remark-neutral">
