@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Dict
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
@@ -81,13 +81,88 @@ def _find_receipt_input(page):
     return None
 
 
+def _open_receipt_tab(page, status_cb: Callable[[str], None] | None) -> None:
+    """Navigate to dashboard and select the 'ติดตามด้วยใบรับเงิน' tab."""
+    page.goto(DASHBOARD_URL, wait_until="domcontentloaded", timeout=60000)
+
+    tab_locator = page.get_by_text("ติดตามด้วยใบรับเงิน", exact=False).first
+    try:
+        tab_locator.wait_for(state="visible", timeout=15000)
+    except PlaywrightTimeoutError as exc:
+        current_url = page.url.lower()
+        if "login" in current_url or "signin" in current_url or "auth" in current_url:
+            raise RuntimeError(
+                "ยังไม่ได้เข้าสู่ระบบไปรษณีย์ไทย กรุณากดปุ่ม '1. ล็อกอินไปรษณีย์ไทย (ครั้งแรก)' ก่อน"
+            ) from exc
+        raise RuntimeError(
+            "ไม่พบแท็บ 'ติดตามด้วยใบรับเงิน' (อาจต้องเข้าสู่ระบบก่อน หรือหน้าเว็บโหลดช้า)"
+        ) from exc
+
+    _emit(status_cb, "กำลังเลือกแท็บ 'ติดตามด้วยใบรับเงิน'...")
+    tab_locator.click()
+    time.sleep(0.6)
+
+
+def _fetch_one_on_page(
+    page,
+    receipt_no: str,
+    target_path: Path,
+    status_cb: Callable[[str], None] | None,
+    label_prefix: str = "",
+) -> Path:
+    """Search one receipt number on an already-open receipt tab and download Excel."""
+    receipt_clean = receipt_no.strip()
+    receipt_input = _find_receipt_input(page)
+    if receipt_input is None:
+        raise RuntimeError("ไม่พบช่องกรอกเลขที่ใบรับเงินบนหน้าเว็บ")
+
+    prefix = f"[{label_prefix}] " if label_prefix else ""
+    _emit(status_cb, f"{prefix}กำลังกรอกเลขที่ {receipt_clean} และค้นหา...")
+    receipt_input.click()
+    receipt_input.fill("")
+    receipt_input.fill(receipt_clean)
+
+    search_btn = page.get_by_role("button", name="ค้นหา").first
+    if search_btn.count() == 0:
+        search_btn = page.locator("button:has-text('ค้นหา')").first
+    search_btn.click()
+
+    # Allow previous search results to clear before checking for Excel button
+    time.sleep(1.0)
+
+    _emit(status_cb, f"{prefix}กำลังรอผลลัพธ์และปุ่มดาวน์โหลด Excel...")
+    excel_btn = page.locator("button:has-text('Excel'), a:has-text('Excel'), span:has-text('Excel')").first
+    try:
+        excel_btn.wait_for(state="visible", timeout=25000)
+    except PlaywrightTimeoutError as exc:
+        raise RuntimeError(
+            f"{prefix}ไม่พบปุ่ม Excel หลังค้นหาเลขที่ {receipt_clean} (กรุณาตรวจสอบเลขที่ใบรับเงิน หรือสถานะการเข้าสู่ระบบ)"
+        ) from exc
+
+    _emit(status_cb, f"{prefix}กำลังดาวน์โหลดไฟล์ Excel...")
+    with page.expect_download(timeout=30000) as download_info:
+        excel_btn.click()
+
+    download = download_info.value
+    suggested = download.suggested_filename or "export.xlsx"
+    dl_ext = Path(suggested).suffix.lower()
+    final_path = (
+        target_path.with_suffix(dl_ext)
+        if dl_ext in {".xlsx", ".xls", ".csv"}
+        else target_path
+    )
+    download.save_as(str(final_path))
+    _emit(status_cb, f"{prefix}ดาวน์โหลดสำเร็จ: {final_path.name}")
+    return final_path
+
+
 def download_receipt_excel(
     profile_dir: Path,
     receipt_no: str,
     target_path: Path,
     status_cb: Callable[[str], None] | None = None,
 ) -> Path:
-    """Automate track.thailandpost.co.th to search a receipt and save its Excel export."""
+    """Automate track.thailandpost.co.th to search a single receipt and save its Excel export."""
     receipt_clean = receipt_no.strip()
     if not receipt_clean:
         raise ValueError("กรุณากรอกเลขที่ใบรับเงิน")
@@ -106,66 +181,54 @@ def download_receipt_excel(
         )
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(DASHBOARD_URL, wait_until="domcontentloaded", timeout=60000)
-
-            # Wait briefly for SPA hydration / potential redirect to login
-            tab_locator = page.get_by_text("ติดตามด้วยใบรับเงิน", exact=False).first
+            _open_receipt_tab(page, status_cb)
+            return _fetch_one_on_page(page, receipt_clean, target_path, status_cb)
+        finally:
             try:
-                tab_locator.wait_for(state="visible", timeout=15000)
-            except PlaywrightTimeoutError as exc:
-                current_url = page.url.lower()
-                if "login" in current_url or "signin" in current_url or "auth" in current_url:
-                    raise RuntimeError(
-                        "ยังไม่ได้เข้าสู่ระบบไปรษณีย์ไทย กรุณากดปุ่ม '1. ล็อกอินไปรษณีย์ไทย (ครั้งแรก)' ก่อน"
-                    ) from exc
-                raise RuntimeError(
-                    "ไม่พบแท็บ 'ติดตามด้วยใบรับเงิน' (อาจต้องเข้าสู่ระบบก่อน หรือหน้าเว็บโหลดช้า)"
-                ) from exc
+                context.close()
+            except Exception:
+                pass
 
-            _emit(status_cb, "กำลังเลือกแท็บ 'ติดตามด้วยใบรับเงิน'...")
-            tab_locator.click()
-            time.sleep(0.6)
 
-            receipt_input = _find_receipt_input(page)
-            if receipt_input is None:
-                raise RuntimeError("ไม่พบช่องกรอกเลขที่ใบรับเงินบนหน้าเว็บ")
+def download_multiple_receipts(
+    profile_dir: Path,
+    receipt_map: Dict[str, str],
+    temp_dir: Path,
+    status_cb: Callable[[str], None] | None = None,
+) -> Dict[str, Path]:
+    """Download multiple receipt Excel exports in one browser session."""
+    cleaned = {k: v.strip() for k, v in receipt_map.items() if v and v.strip()}
+    if not cleaned:
+        raise ValueError("กรุณากรอกเลขที่ใบรับเงินอย่างน้อย 1 ชุด")
 
-            _emit(status_cb, f"กำลังกรอกเลขที่ {receipt_clean} และค้นหา...")
-            receipt_input.click()
-            receipt_input.fill("")
-            receipt_input.fill(receipt_clean)
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir.mkdir(parents=True, exist_ok=True)
 
-            search_btn = page.get_by_role("button", name="ค้นหา").first
-            if search_btn.count() == 0:
-                search_btn = page.locator("button:has-text('ค้นหา')").first
-            search_btn.click()
+    _emit(status_cb, "กำลังเปิดหน้าติดตามสถานะไปรษณีย์ไทย...")
+    results: Dict[str, Path] = {}
 
-            _emit(status_cb, "กำลังรอผลลัพธ์และปุ่มดาวน์โหลด Excel...")
-            excel_btn = page.locator("button:has-text('Excel'), a:has-text('Excel'), span:has-text('Excel')").first
-            try:
-                excel_btn.wait_for(state="visible", timeout=25000)
-            except PlaywrightTimeoutError as exc:
-                raise RuntimeError(
-                    "ไม่พบปุ่ม Excel หลังค้นหา (กรุณาตรวจสอบเลขที่ใบรับเงิน หรือสถานะการเข้าสู่ระบบ)"
-                ) from exc
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            headless=False,
+            accept_downloads=True,
+            viewport={"width": 1280, "height": 840},
+        )
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            _open_receipt_tab(page, status_cb)
 
-            _emit(status_cb, "กำลังดาวน์โหลดไฟล์ Excel...")
-            with page.expect_download(timeout=30000) as download_info:
-                excel_btn.click()
-
-            download = download_info.value
-            suggested = download.suggested_filename or "export.xlsx"
-            dl_ext = Path(suggested).suffix.lower()
-            final_path = (
-                target_path.with_suffix(dl_ext)
-                if dl_ext in {".xlsx", ".xls", ".csv"}
-                else target_path
-            )
-
-            # Avoid overwriting without intent? Overwrite cleanly if same name
-            download.save_as(str(final_path))
-            _emit(status_cb, f"ดาวน์โหลดและตั้งชื่อไฟล์สำเร็จ: {final_path.name}")
-            return final_path
+            label_names = {"reg": "ลงทะเบียน", "ems": "EMS"}
+            for key, receipt_no in cleaned.items():
+                temp_target = temp_dir / f"{key}.xlsx"
+                results[key] = _fetch_one_on_page(
+                    page,
+                    receipt_no,
+                    temp_target,
+                    status_cb,
+                    label_prefix=label_names.get(key, key),
+                )
+            return results
         finally:
             try:
                 context.close()

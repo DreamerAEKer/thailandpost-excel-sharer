@@ -1,19 +1,27 @@
-"""Thai desktop GUI for fetching, renaming, and sharing Thailand Post Excel reports via LINE."""
+"""Thai desktop GUI for fetching, merging, renaming, inspecting, and sharing Thailand Post Excel reports."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import tempfile
 import threading
 import tkinter as tk
+from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Dict
 
 from excel_checker import AnalysisResult, analyze_excel
+from excel_merger import merge_excel_files
 from line_helper import copy_file_to_clipboard, focus_or_open_line, open_file_in_explorer
 from naming import PRESET_TEMPLATES, format_filename
-from thailandpost_bot import download_receipt_excel, open_login_browser
+from thailandpost_bot import (
+    download_multiple_receipts,
+    download_receipt_excel,
+    open_login_browser,
+)
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
@@ -59,8 +67,8 @@ class ThailandPostSharerApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("ไปรษณีย์ไทย Excel — ตั้งชื่ออัตโนมัติ & ส่ง LINE")
-        self.geometry("680x710")
-        self.minsize(640, 650)
+        self.geometry("690x660")
+        self.minsize(640, 620)
         self.configure(bg="#F5F7FA")
 
         self.cfg = load_config()
@@ -69,8 +77,10 @@ class ThailandPostSharerApp(tk.Tk):
         self.latest_copyable_note: str = ""
 
         # Tk Variables
-        self.receipt_var = tk.StringVar(value="1050111521667")
+        self.reg_receipt_var = tk.StringVar(value="1050111533128")
+        self.ems_receipt_var = tk.StringVar(value="1050111533112")
         self.tag_var = tk.StringVar(value=str(self.cfg.get("tag", "TLT")))
+        self.receipt_date_var = tk.StringVar(value=datetime.now().strftime("%d/%m/%Y"))
         self.template_label_var = tk.StringVar()
         self.custom_name_var = tk.StringVar(value="")
         self.preview_var = tk.StringVar(value="")
@@ -80,7 +90,9 @@ class ThailandPostSharerApp(tk.Tk):
         self.output_dir_var = tk.StringVar(
             value=str(self.cfg.get("output_dir", str(DEFAULT_OUTPUT_DIR)))
         )
-        self.status_var = tk.StringVar(value="พร้อมใช้งาน — ใส่เลขที่ใบรับเงินแล้วกดเริ่มทำงานได้เลย")
+        self.status_var = tk.StringVar(
+            value="พร้อมใช้งาน — ใส่เลขใบรับเงิน (ลงทะเบียน / EMS หรือช่องเดียวก็ได้) แล้วกดเริ่มทำงาน"
+        )
         self.remark_var = tk.StringVar(
             value="ยังไม่มีการตรวจสอบไฟล์ (จะตรวจอัตโนมัติหลังดึงหรือเลือกไฟล์)"
         )
@@ -105,11 +117,11 @@ class ThailandPostSharerApp(tk.Tk):
         except tk.TclError:
             pass
 
-        default_font = ("Segoe UI", 10)
-        bold_font = ("Segoe UI", 10, "bold")
+        default_font = ("Segoe UI", 9)
+        bold_font = ("Segoe UI", 9, "bold")
         self.option_add("*Font", default_font)
 
-        style.configure("Card.TLabelframe", background="#FFFFFF", padding=12)
+        style.configure("Card.TLabelframe", background="#FFFFFF", padding=8)
         style.configure(
             "Card.TLabelframe.Label",
             background="#FFFFFF",
@@ -118,77 +130,112 @@ class ThailandPostSharerApp(tk.Tk):
         )
         style.configure("TLabel", background="#FFFFFF", foreground="#334155")
         style.configure("Preview.TLabel", background="#EFF6FF", foreground="#1D4ED8", font=bold_font)
-        style.configure("Primary.TButton", font=bold_font, padding=(12, 8))
-        style.configure("Line.TButton", font=bold_font, padding=(12, 8))
-        style.configure("Action.TButton", padding=(10, 6))
+        style.configure("Primary.TButton", font=bold_font, padding=(10, 6))
+        style.configure("Line.TButton", font=bold_font, padding=(10, 6))
+        style.configure("Action.TButton", padding=(8, 4))
 
     def _build_ui(self) -> None:
-        container = tk.Frame(self, bg="#F5F7FA", padx=16, pady=14)
+        container = tk.Frame(self, bg="#F5F7FA", padx=12, pady=10)
         container.pack(fill=tk.BOTH, expand=True)
 
         # Header
-        header = tk.Frame(container, bg="#D9232E", padx=14, pady=10)
-        header.pack(fill=tk.X, pady=(0, 12))
+        header = tk.Frame(container, bg="#D9232E", padx=12, pady=7)
+        header.pack(fill=tk.X, pady=(0, 8))
         tk.Label(
             header,
-            text="📦 ดึง Excel ไปรษณีย์ไทย • ตั้งชื่อมืออาชีพ • ส่ง LINE ทันที",
+            text="📦 ดึง Excel ไปรษณีย์ไทย (ลงทะเบียน + EMS) • ตั้งชื่อมืออาชีพ • ส่ง LINE",
             bg="#D9232E",
             fg="#FFFFFF",
-            font=("Segoe UI", 12, "bold"),
+            font=("Segoe UI", 11, "bold"),
         ).pack(anchor="w")
 
         # Section 1: Receipt & Filename Settings
         sec1 = ttk.LabelFrame(container, text="1. ข้อมูลใบรับเงินและการตั้งชื่อไฟล์", style="Card.TLabelframe")
-        sec1.pack(fill=tk.X, pady=(0, 10))
+        sec1.pack(fill=tk.X, pady=(0, 7))
         sec1.columnconfigure(1, weight=1)
 
-        ttk.Label(sec1, text="เลขที่ใบรับเงิน:").grid(row=0, column=0, sticky="w", padx=(0, 10), pady=4)
-        self.receipt_entry = ttk.Entry(sec1, textvariable=self.receipt_var)
-        self.receipt_entry.grid(row=0, column=1, sticky="ew", pady=4)
+        ttk.Label(sec1, text="เลขใบรับเงิน (ลงทะเบียน):").grid(
+            row=0, column=0, sticky="w", padx=(0, 8), pady=2
+        )
+        self.reg_entry = ttk.Entry(sec1, textvariable=self.reg_receipt_var)
+        self.reg_entry.grid(row=0, column=1, sticky="ew", pady=2)
 
-        ttk.Label(sec1, text="หัวข้อ / ชื่อลูกค้า:").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=4)
-        self.tag_entry = ttk.Entry(sec1, textvariable=self.tag_var)
-        self.tag_entry.grid(row=1, column=1, sticky="ew", pady=4)
+        ttk.Label(sec1, text="เลขใบรับเงิน (EMS):").grid(
+            row=1, column=0, sticky="w", padx=(0, 8), pady=2
+        )
+        self.ems_entry = ttk.Entry(sec1, textvariable=self.ems_receipt_var)
+        self.ems_entry.grid(row=1, column=1, sticky="ew", pady=2)
 
-        ttk.Label(sec1, text="รูปแบบชื่อไฟล์:").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=4)
+        ttk.Label(sec1, text="หัวข้อ / ชื่อลูกค้า:").grid(
+            row=2, column=0, sticky="w", padx=(0, 8), pady=2
+        )
+        tag_row = tk.Frame(sec1, bg="#FFFFFF")
+        tag_row.grid(row=2, column=1, sticky="ew", pady=2)
+        tag_row.columnconfigure(0, weight=1)
+        self.tag_entry = ttk.Entry(tag_row, textvariable=self.tag_var)
+        self.tag_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            tag_row,
+            text="TLT",
+            width=5,
+            command=lambda: self.tag_var.set("TLT"),
+            style="Action.TButton",
+        ).grid(row=0, column=1, padx=(0, 4))
+        ttk.Button(
+            tag_row,
+            text="TIB",
+            width=5,
+            command=lambda: self.tag_var.set("TIB"),
+            style="Action.TButton",
+        ).grid(row=0, column=2)
+
+        ttk.Label(sec1, text="วันที่ใบรับเงิน (วว/ดด/ปปปป):").grid(
+            row=3, column=0, sticky="w", padx=(0, 8), pady=2
+        )
+        self.date_entry = ttk.Entry(sec1, textvariable=self.receipt_date_var)
+        self.date_entry.grid(row=3, column=1, sticky="ew", pady=2)
+
+        ttk.Label(sec1, text="รูปแบบชื่อไฟล์:").grid(row=4, column=0, sticky="w", padx=(0, 8), pady=2)
         self.template_combo = ttk.Combobox(
             sec1,
             textvariable=self.template_label_var,
             values=[label for _, label, _ in PRESET_TEMPLATES],
             state="readonly",
         )
-        self.template_combo.grid(row=2, column=1, sticky="ew", pady=4)
+        self.template_combo.grid(row=4, column=1, sticky="ew", pady=2)
 
         ttk.Label(sec1, text="ตั้งชื่อเอง (ถ้าเลือกข้อ 5):").grid(
-            row=3, column=0, sticky="w", padx=(0, 10), pady=4
+            row=5, column=0, sticky="w", padx=(0, 8), pady=2
         )
         self.custom_entry = ttk.Entry(sec1, textvariable=self.custom_name_var)
-        self.custom_entry.grid(row=3, column=1, sticky="ew", pady=4)
+        self.custom_entry.grid(row=5, column=1, sticky="ew", pady=2)
 
-        ttk.Label(sec1, text="ตัวอย่างชื่อไฟล์:").grid(row=4, column=0, sticky="w", padx=(0, 10), pady=(6, 2))
-        preview_box = tk.Frame(sec1, bg="#EFF6FF", highlightbackground="#BFDBFE", highlightthickness=1, padx=8, pady=5)
-        preview_box.grid(row=4, column=1, sticky="ew", pady=(6, 2))
+        ttk.Label(sec1, text="ตัวอย่างชื่อไฟล์:").grid(row=6, column=0, sticky="w", padx=(0, 8), pady=(4, 1))
+        preview_box = tk.Frame(
+            sec1, bg="#EFF6FF", highlightbackground="#BFDBFE", highlightthickness=1, padx=8, pady=3
+        )
+        preview_box.grid(row=6, column=1, sticky="ew", pady=(4, 1))
         ttk.Label(preview_box, textvariable=self.preview_var, style="Preview.TLabel").pack(anchor="w")
 
         # Section 2: LINE Recipient & Output Folder
         sec2 = ttk.LabelFrame(container, text="2. ตั้งค่าผู้รับ LINE และโฟลเดอร์เก็บไฟล์", style="Card.TLabelframe")
-        sec2.pack(fill=tk.X, pady=(0, 10))
+        sec2.pack(fill=tk.X, pady=(0, 7))
         sec2.columnconfigure(1, weight=1)
 
-        ttk.Label(sec2, text="ชื่อผู้รับใน LINE:").grid(row=0, column=0, sticky="w", padx=(0, 10), pady=4)
+        ttk.Label(sec2, text="ชื่อผู้รับใน LINE:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
         self.recipient_entry = ttk.Entry(sec2, textvariable=self.recipient_var)
-        self.recipient_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+        self.recipient_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
 
-        ttk.Label(sec2, text="โฟลเดอร์บันทึกไฟล์:").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=4)
+        ttk.Label(sec2, text="โฟลเดอร์บันทึกไฟล์:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=2)
         self.output_entry = ttk.Entry(sec2, textvariable=self.output_dir_var)
-        self.output_entry.grid(row=1, column=1, sticky="ew", pady=4)
+        self.output_entry.grid(row=1, column=1, sticky="ew", pady=2)
         ttk.Button(
             sec2, text="เลือกโฟลเดอร์...", command=self._choose_output_dir, style="Action.TButton"
-        ).grid(row=1, column=2, padx=(8, 0), pady=4)
+        ).grid(row=1, column=2, padx=(6, 0), pady=2)
 
         # Section 3: Action Buttons
         sec3 = ttk.LabelFrame(container, text="3. ขั้นตอนการทำงาน", style="Card.TLabelframe")
-        sec3.pack(fill=tk.X, pady=(0, 10))
+        sec3.pack(fill=tk.X, pady=(0, 7))
         sec3.columnconfigure(0, weight=1)
         sec3.columnconfigure(1, weight=1)
 
@@ -198,7 +245,7 @@ class ThailandPostSharerApp(tk.Tk):
             command=self._on_login,
             style="Action.TButton",
         )
-        self.btn_login.grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=4)
+        self.btn_login.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=2)
 
         self.btn_manual = ttk.Button(
             sec3,
@@ -206,15 +253,15 @@ class ThailandPostSharerApp(tk.Tk):
             command=self._on_pick_existing_excel,
             style="Action.TButton",
         )
-        self.btn_manual.grid(row=0, column=1, sticky="ew", padx=(6, 0), pady=4)
+        self.btn_manual.grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=2)
 
         self.btn_fetch = ttk.Button(
             sec3,
-            text="2. ดึง Excel & ตั้งชื่อใหม่ (อัตโนมัติ)",
+            text="2. ดึง Excel & รวมไฟล์ / ตั้งชื่อใหม่ (อัตโนมัติ)",
             command=self._on_fetch_excel,
             style="Primary.TButton",
         )
-        self.btn_fetch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 4))
+        self.btn_fetch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 3))
 
         self.btn_line = ttk.Button(
             sec3,
@@ -222,7 +269,7 @@ class ThailandPostSharerApp(tk.Tk):
             command=self._on_open_line,
             style="Line.TButton",
         )
-        self.btn_line.grid(row=2, column=0, sticky="ew", padx=(0, 6), pady=(4, 2))
+        self.btn_line.grid(row=2, column=0, sticky="ew", padx=(0, 5), pady=(2, 1))
 
         self.btn_folder = ttk.Button(
             sec3,
@@ -230,7 +277,7 @@ class ThailandPostSharerApp(tk.Tk):
             command=self._on_open_folder,
             style="Action.TButton",
         )
-        self.btn_folder.grid(row=2, column=1, sticky="ew", padx=(6, 0), pady=(4, 2))
+        self.btn_folder.grid(row=2, column=1, sticky="ew", padx=(5, 0), pady=(2, 1))
 
         # Section 4: Excel Status Remark Panel
         self.remark_card = ttk.LabelFrame(
@@ -238,7 +285,7 @@ class ThailandPostSharerApp(tk.Tk):
             text="หมายเหตุตรวจสอบสถานะในไฟล์ (รับฝาก / ใส่ของลงถุง)",
             style="Card.TLabelframe",
         )
-        self.remark_card.pack(fill=tk.X, pady=(0, 10))
+        self.remark_card.pack(fill=tk.X, pady=(0, 7))
         self.remark_card.columnconfigure(0, weight=1)
 
         self.remark_box = tk.Frame(
@@ -246,8 +293,8 @@ class ThailandPostSharerApp(tk.Tk):
             bg="#F1F5F9",
             highlightbackground="#CBD5E1",
             highlightthickness=1,
-            padx=10,
-            pady=8,
+            padx=8,
+            pady=5,
         )
         self.remark_box.grid(row=0, column=0, sticky="ew")
         self.remark_box.columnconfigure(0, weight=1)
@@ -270,10 +317,10 @@ class ThailandPostSharerApp(tk.Tk):
             style="Action.TButton",
             state="disabled",
         )
-        self.btn_copy_note.grid(row=0, column=1, padx=(10, 0), sticky="ne")
+        self.btn_copy_note.grid(row=0, column=1, padx=(8, 0), sticky="ne")
 
         # Status Area
-        status_frame = tk.Frame(container, bg="#E2E8F0", padx=10, pady=8)
+        status_frame = tk.Frame(container, bg="#E2E8F0", padx=10, pady=6)
         status_frame.pack(fill=tk.BOTH, expand=True)
         tk.Label(
             status_frame,
@@ -287,15 +334,17 @@ class ThailandPostSharerApp(tk.Tk):
             textvariable=self.status_var,
             bg="#E2E8F0",
             fg="#1E293B",
-            wraplength=610,
+            wraplength=630,
             justify="left",
             anchor="nw",
-        ).pack(fill=tk.BOTH, expand=True, pady=(2, 0))
+        ).pack(fill=tk.BOTH, expand=True, pady=(1, 0))
 
     def _bind_events(self) -> None:
         for var in (
-            self.receipt_var,
+            self.reg_receipt_var,
+            self.ems_receipt_var,
             self.tag_var,
+            self.receipt_date_var,
             self.template_label_var,
             self.custom_name_var,
         ):
@@ -307,6 +356,26 @@ class ThailandPostSharerApp(tk.Tk):
     def _current_template_key(self) -> str:
         return self._label_to_key.get(self.template_label_var.get(), "intl")
 
+    def _primary_receipt_no(self) -> str:
+        return self.reg_receipt_var.get().strip() or self.ems_receipt_var.get().strip()
+
+    def _parse_receipt_date(self) -> datetime:
+        raw = self.receipt_date_var.get().strip()
+        m = re.match(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$", raw)
+        if m:
+            day = int(m.group(1))
+            month = int(m.group(2))
+            year = int(m.group(3))
+            if year < 100:
+                year = 2500 + year if year >= 40 else 2000 + year
+            if year > 2400:
+                year -= 543
+            try:
+                return datetime(year, month, day)
+            except ValueError:
+                pass
+        return datetime.now()
+
     def _on_inputs_changed(self) -> None:
         self._update_preview()
         self._persist_settings()
@@ -316,9 +385,10 @@ class ThailandPostSharerApp(tk.Tk):
         self.custom_entry.configure(state="normal" if key == "custom" else "disabled")
         filename = format_filename(
             template_key=key,
-            receipt_no=self.receipt_var.get(),
+            receipt_no=self._primary_receipt_no(),
             tag=self.tag_var.get(),
             custom_name=self.custom_name_var.get(),
+            now=self._parse_receipt_date(),
         )
         self.preview_var.set(filename)
 
@@ -393,18 +463,20 @@ class ThailandPostSharerApp(tk.Tk):
     def _on_fetch_excel(self) -> None:
         if self.is_busy:
             return
-        receipt_no = self.receipt_var.get().strip()
-        if not receipt_no:
-            messagebox.showwarning("แจ้งเตือน", "กรุณากรอกเลขที่ใบรับเงินก่อนครับ")
+        reg_no = self.reg_receipt_var.get().strip()
+        ems_no = self.ems_receipt_var.get().strip()
+        if not reg_no and not ems_no:
+            messagebox.showwarning("แจ้งเตือน", "กรุณากรอกเลขที่ใบรับเงินอย่างน้อย 1 ช่องครับ")
             return
 
         output_dir = Path(self.output_dir_var.get().strip() or DEFAULT_OUTPUT_DIR)
         output_dir.mkdir(parents=True, exist_ok=True)
         filename = format_filename(
             template_key=self._current_template_key(),
-            receipt_no=receipt_no,
+            receipt_no=reg_no or ems_no,
             tag=self.tag_var.get(),
             custom_name=self.custom_name_var.get(),
+            now=self._parse_receipt_date(),
         )
         target_path = output_dir / filename
 
@@ -412,12 +484,27 @@ class ThailandPostSharerApp(tk.Tk):
 
         def worker() -> None:
             try:
-                saved = download_receipt_excel(
-                    profile_dir=PROFILE_DIR,
-                    receipt_no=receipt_no,
-                    target_path=target_path,
-                    status_cb=self._set_status,
-                )
+                if reg_no and ems_no:
+                    with tempfile.TemporaryDirectory() as tmp_dir:
+                        downloaded = download_multiple_receipts(
+                            profile_dir=PROFILE_DIR,
+                            receipt_map={"reg": reg_no, "ems": ems_no},
+                            temp_dir=Path(tmp_dir),
+                            status_cb=self._set_status,
+                        )
+                        self._set_status("กำลังรวมไฟล์ลงทะเบียน (ด้านบน) และ EMS (ด้านล่าง)...")
+                        saved = merge_excel_files(
+                            downloaded["reg"], downloaded["ems"], target_path
+                        )
+                else:
+                    single_no = reg_no or ems_no
+                    saved = download_receipt_excel(
+                        profile_dir=PROFILE_DIR,
+                        receipt_no=single_no,
+                        target_path=target_path,
+                        status_cb=self._set_status,
+                    )
+
                 self.last_saved_file = saved
                 self._inspect_and_update_remark(saved)
                 ok, clip_msg = copy_file_to_clipboard(saved)
@@ -453,10 +540,11 @@ class ThailandPostSharerApp(tk.Tk):
         output_dir.mkdir(parents=True, exist_ok=True)
         filename = format_filename(
             template_key=self._current_template_key(),
-            receipt_no=self.receipt_var.get(),
+            receipt_no=self._primary_receipt_no(),
             tag=self.tag_var.get(),
             custom_name=self.custom_name_var.get(),
             ext=ext,
+            now=self._parse_receipt_date(),
         )
         dest = output_dir / filename
 
