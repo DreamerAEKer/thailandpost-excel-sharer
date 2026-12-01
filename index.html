@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ไปรษณีย์ไทย Excel — ตั้งชื่ออัตโนมัติ ตรวจสอบสถานะ &amp; ส่ง LINE</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+  <script src="web_app.js" defer></script>
+</head>
+<body>
+  <div class="page-wrap">
+    <header class="app-header">
+      <div class="header-badge">THP TRACK EXCEL</div>
+      <h1>ดึง Excel ไปรษณีย์ไทย • ตั้งชื่อมืออาชีพ • ตรวจสถานะ &amp; ส่ง LINE</h1>
+      <p class="header-sub">
+        ประมวลผลไฟล์ Excel ในเบราว์เซอร์ของคุณโดยตรง ไม่มีการอัปโหลดข้อมูลขึ้นเซิร์ฟเวอร์
+      </p>
+    </header>
+
+    <main class="cards-stack">
+      <!-- Section 1 -->
+      <section class="card">
+        <h2 class="card-title">1. ข้อมูลใบรับเงินและการตั้งชื่อไฟล์</h2>
+
+        <div class="form-grid">
+          <label for="receiptInput">เลขที่ใบรับเงิน</label>
+          <div class="input-with-actions">
+            <input
+              id="receiptInput"
+              type="text"
+              placeholder="เช่น 1050111521667"
+              value="1050111521667"
+              autocomplete="off"
+            />
+            <button type="button" id="btnCopyReceipt" class="btn btn-secondary">
+              คัดลอกเลขที่
+            </button>
+            <a
+              href="https://track.thailandpost.co.th/dashboard"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-red-outline"
+            >
+              เปิดเว็บไปรษณีย์ไทย ↗
+            </a>
+          </div>
+
+          <label for="tagInput">หัวข้อ / ชื่อลูกค้า</label>
+          <input id="tagInput" type="text" placeholder="เช่น TLT" autocomplete="off" />
+
+          <label for="templateSelect">รูปแบบชื่อไฟล์</label>
+          <select id="templateSelect">
+            <option value="intl">1. แบบสากล (THP_ที่ทำการ_หัวข้อ_วันที่)</option>
+            <option value="office">2. แบบที่ทำการ (ที่ทำการ_รหัส_หัวข้อ_วันที่)</option>
+            <option value="thai_line">3. แบบส่งไลน์ไปรษณีย์ (หัวข้อ รับฝาก ลว. วัน เดือน พ.ศ.)</option>
+            <option value="full">4. แบบละเอียด (รวมเลขใบรับเงินเต็ม)</option>
+            <option value="custom">5. กำหนดชื่อไฟล์เอง</option>
+          </select>
+
+          <label for="customNameInput">ตั้งชื่อเอง (ถ้าเลือกข้อ 5)</label>
+          <input
+            id="customNameInput"
+            type="text"
+            placeholder="พิมพ์ชื่อไฟล์ที่ต้องการ..."
+            disabled
+          />
+
+          <label>ตัวอย่างชื่อไฟล์</label>
+          <div class="preview-box" id="filenamePreview">THP_10501_TLT_01.12.2026.xlsx</div>
+        </div>
+      </section>
+
+      <!-- Section 2 -->
+      <section class="card">
+        <h2 class="card-title">2. อัปโหลด / ลากวางไฟล์ Excel เพื่อเปลี่ยนชื่อและตรวจสอบสถานะ</h2>
+
+        <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="เลือกหรือลากไฟล์ Excel มาวาง">
+          <input
+            id="fileInput"
+            type="file"
+            accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+            hidden
+          />
+          <div class="drop-icon">📄</div>
+          <div class="drop-title">ลากไฟล์ Excel (.xlsx / .xls / .csv) มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</div>
+          <div class="drop-hint" id="selectedFileInfo">ยังไม่ได้เลือกไฟล์</div>
+        </div>
+
+        <div id="remarkPanel" class="remark-panel remark-neutral">
+          <div class="remark-header">
+            <span class="remark-heading">หมายเหตุตรวจสอบสถานะในไฟล์ (รับฝาก / ใส่ของลงถุง)</span>
+            <button type="button" id="btnCopyNote" class="btn btn-secondary btn-sm" disabled>
+              คัดลอกหมายเหตุ
+            </button>
+          </div>
+          <pre id="remarkText" class="remark-text">ยังไม่มีการตรวจสอบไฟล์ (ระบบจะตรวจอัตโนมัติทันทีที่เลือกไฟล์)</pre>
+        </div>
+      </section>
+
+      <!-- Section 3 -->
+      <section class="card">
+        <h2 class="card-title">3. ดาวน์โหลด &amp; ส่งต่อ LINE</h2>
+
+        <div class="form-grid single-row">
+          <label for="recipientInput">ชื่อผู้รับใน LINE (บันทึกอัตโนมัติ)</label>
+          <input
+            id="recipientInput"
+            type="text"
+            placeholder="เช่น วิยะดา 🌹 ผช.ปณ.กลาง"
+          />
+        </div>
+
+        <div class="actions-bar">
+          <button type="button" id="btnDownload" class="btn btn-primary" disabled>
+            ⬇️ ดาวน์โหลดไฟล์ที่ตั้งชื่อใหม่
+          </button>
+          <button type="button" id="btnShare" class="btn btn-green" disabled>
+            📤 แชร์ไฟล์ (Web Share)
+          </button>
+          <button type="button" id="btnLineNote" class="btn btn-line-outline">
+            💬 เปิด LINE ส่งหมายเหตุ
+          </button>
+        </div>
+
+        <p class="status-line" id="statusLine">
+          คำแนะนำ: โหลดไฟล์ Excel จากเว็บไปรษณีย์ไทย แล้วลากมาวางในข้อ 2 ได้เลยครับ
+        </p>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      หมายเหตุ: บนคอมพิวเตอร์สามารถใช้โปรแกรมตั้งโต๊ะ (<code>run.bat</code>) เพื่อดึงไฟล์และเด้งหน้าต่าง LINE PC อัตโนมัติได้เช่นกัน
+    </footer>
+  </div>
+</body>
+</html>
