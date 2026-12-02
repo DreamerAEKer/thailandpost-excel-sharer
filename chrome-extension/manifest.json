@@ -29,7 +29,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://track.thailandpost.co.th/*"
+        "https://track.thailandpost.co.th/dashboard*"
       ],
       "js": [
         "page_capture.js"
@@ -39,7 +39,7 @@
     },
     {
       "matches": [
-        "https://track.thailandpost.co.th/*"
+        "https://track.thailandpost.co.th/dashboard*"
       ],
       "js": [
         "content.js"
