@@ -210,8 +210,15 @@ async function initPopup() {
   el.receiptDateInput.value = `${yyyy}-${mm}-${dd}`;
 
   updateUI();
-  if (data.autoRunState) {
-    renderRunState(data.autoRunState);
+  try {
+    const live = await chrome.runtime.sendMessage({ type: "GET_STATUS" });
+    if (live && live.state) {
+      renderRunState({ ...live.state, running: Boolean(live.running) });
+    }
+  } catch (_) {
+    if (data.autoRunState) {
+      renderRunState({ ...data.autoRunState, running: false });
+    }
   }
 
   [

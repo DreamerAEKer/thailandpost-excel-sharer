@@ -46,7 +46,30 @@ async function setRunState(patch) {
   const prev = (await chrome.storage.local.get("autoRunState")).autoRunState || {};
   const next = { ...prev, ...patch, updatedAt: Date.now() };
   await chrome.storage.local.set({ autoRunState: next });
+  return next;
 }
+
+async function clearStaleRunState() {
+  const state = (await chrome.storage.local.get("autoRunState")).autoRunState || null;
+  if (!isAutoRunning && state && state.running) {
+    return setRunState({
+      running: false,
+      isError: false,
+      statusText: "พร้อมใช้งาน — กดเริ่มดึง & รวมไฟล์ Excel อัตโนมัติได้เลย",
+    });
+  }
+  return state;
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  void clearStaleRunState();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void clearStaleRunState();
+});
+
+void clearStaleRunState();
 
 // Cancel intermediate raw downloads from the page while we capture Blob bytes in memory
 chrome.downloads.onCreated.addListener((item) => {
@@ -567,6 +590,13 @@ async function handleAutoDownload(payload) {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || !message.type) return false;
+
+  if (message.type === "GET_STATUS") {
+    clearStaleRunState()
+      .then((state) => sendResponse({ running: isAutoRunning, state }))
+      .catch(() => sendResponse({ running: isAutoRunning, state: null }));
+    return true;
+  }
 
   if (message.type === "START_AUTO_DOWNLOAD") {
     handleAutoDownload(message.payload)
