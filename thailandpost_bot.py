@@ -17,21 +17,35 @@ def _emit(status_cb: Callable[[str], None] | None, msg: str) -> None:
         status_cb(msg)
 
 
+def _launch_browser_context(playwright, profile_dir: Path, viewport: dict):
+    """Launch installed Google Chrome with persistent profile, falling back to Chromium."""
+    try:
+        return playwright.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            channel="chrome",
+            headless=False,
+            accept_downloads=True,
+            viewport=viewport,
+        )
+    except Exception:
+        return playwright.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            headless=False,
+            accept_downloads=True,
+            viewport=viewport,
+        )
+
+
 def open_login_browser(
     profile_dir: Path,
     status_cb: Callable[[str], None] | None = None,
 ) -> None:
-    """Open Chromium with persistent profile so the user can log in once."""
+    """Open Chrome/Chromium with persistent profile so the user can log in once."""
     profile_dir.mkdir(parents=True, exist_ok=True)
     _emit(status_cb, "กำลังเปิดเบราว์เซอร์สำหรับเข้าสู่ระบบไปรษณีย์ไทย...")
 
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir),
-            headless=False,
-            accept_downloads=True,
-            viewport={"width": 1280, "height": 800},
-        )
+        context = _launch_browser_context(p, profile_dir, {"width": 1280, "height": 800})
         page = context.pages[0] if context.pages else context.new_page()
         page.goto(DASHBOARD_URL, wait_until="domcontentloaded", timeout=60000)
         _emit(
@@ -173,12 +187,7 @@ def download_receipt_excel(
     _emit(status_cb, "กำลังเปิดหน้าติดตามสถานะไปรษณีย์ไทย...")
 
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir),
-            headless=False,
-            accept_downloads=True,
-            viewport={"width": 1280, "height": 840},
-        )
+        context = _launch_browser_context(p, profile_dir, {"width": 1280, "height": 840})
         try:
             page = context.pages[0] if context.pages else context.new_page()
             _open_receipt_tab(page, status_cb)
@@ -208,12 +217,7 @@ def download_multiple_receipts(
     results: Dict[str, Path] = {}
 
     with sync_playwright() as p:
-        context = p.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir),
-            headless=False,
-            accept_downloads=True,
-            viewport={"width": 1280, "height": 840},
-        )
+        context = _launch_browser_context(p, profile_dir, {"width": 1280, "height": 840})
         try:
             page = context.pages[0] if context.pages else context.new_page()
             _open_receipt_tab(page, status_cb)
