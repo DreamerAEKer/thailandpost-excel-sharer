@@ -1,32 +1,30 @@
-"""Thai desktop GUI for fetching, merging, renaming, inspecting, and sharing Thailand Post Excel reports."""
+"""Thai desktop GUI for fetching from Downloads, merging, renaming, inspecting, and sharing Thailand Post Excel reports."""
 
 from __future__ import annotations
 
 import json
 import re
 import shutil
-import tempfile
-import threading
 import tkinter as tk
+import webbrowser
 from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Dict
 
 from excel_checker import AnalysisResult, analyze_excel
-from excel_merger import merge_excel_files
+from excel_merger import (
+    find_latest_downloads,
+    merge_excel_files,
+    order_reg_and_ems,
+)
 from line_helper import copy_file_to_clipboard, focus_or_open_line, open_file_in_explorer
 from naming import PRESET_TEMPLATES, format_filename
-from thailandpost_bot import (
-    download_multiple_receipts,
-    download_receipt_excel,
-    open_login_browser,
-)
 
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
-PROFILE_DIR = APP_DIR / "browser_profile"
 DEFAULT_OUTPUT_DIR = APP_DIR / "output"
+DASHBOARD_URL = "https://track.thailandpost.co.th/dashboard"
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "tag": "TLT",
@@ -78,12 +76,11 @@ class ThailandPostSharerApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("ไปรษณีย์ไทย Excel — ตั้งชื่ออัตโนมัติ & ส่ง LINE")
-        self.geometry("690x660")
-        self.minsize(640, 620)
+        self.geometry("700x660")
+        self.minsize(650, 620)
         self.configure(bg="#F5F7FA")
 
         self.cfg = load_config()
-        self.is_busy = False
         self.last_saved_file: Path | None = None
         self.latest_copyable_note: str = ""
 
@@ -104,10 +101,10 @@ class ThailandPostSharerApp(tk.Tk):
             value=str(self.cfg.get("output_dir", str(DEFAULT_OUTPUT_DIR)))
         )
         self.status_var = tk.StringVar(
-            value="พร้อมใช้งาน — ใส่เลขใบรับเงิน (ลงทะเบียน / EMS หรือช่องเดียวก็ได้) แล้วกดเริ่มทำงาน"
+            value="พร้อมใช้งาน — กด '1. เปิดเว็บไปรษณีย์ (Chrome ปกติ)' เพื่อโหลด Excel แล้วกดปุ่ม 2 รวมไฟล์จาก Downloads ได้เลย"
         )
         self.remark_var = tk.StringVar(
-            value="ยังไม่มีการตรวจสอบไฟล์ (จะตรวจอัตโนมัติหลังดึงหรือเลือกไฟล์)"
+            value="ยังไม่มีการตรวจสอบไฟล์ (จะตรวจอัตโนมัติหลังรวมหรือเลือกไฟล์)"
         )
 
         self._label_to_key = {label: key for key, label, _ in PRESET_TEMPLATES}
@@ -156,7 +153,7 @@ class ThailandPostSharerApp(tk.Tk):
         header.pack(fill=tk.X, pady=(0, 8))
         tk.Label(
             header,
-            text="📦 ดึง Excel ไปรษณีย์ไทย (ลงทะเบียน + EMS) • ตั้งชื่อมืออาชีพ • ส่ง LINE",
+            text="📦 รวม Excel ไปรษณีย์ไทย (ลงทะเบียน + EMS) • ตั้งชื่อมืออาชีพ • ส่ง LINE",
             bg="#D9232E",
             fg="#FFFFFF",
             font=("Segoe UI", 11, "bold"),
@@ -170,14 +167,34 @@ class ThailandPostSharerApp(tk.Tk):
         ttk.Label(sec1, text="เลขใบรับเงิน (ลงทะเบียน):").grid(
             row=0, column=0, sticky="w", padx=(0, 8), pady=2
         )
-        self.reg_entry = ttk.Entry(sec1, textvariable=self.reg_receipt_var)
-        self.reg_entry.grid(row=0, column=1, sticky="ew", pady=2)
+        reg_row = tk.Frame(sec1, bg="#FFFFFF")
+        reg_row.grid(row=0, column=1, sticky="ew", pady=2)
+        reg_row.columnconfigure(0, weight=1)
+        self.reg_entry = ttk.Entry(reg_row, textvariable=self.reg_receipt_var)
+        self.reg_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            reg_row,
+            text="คัดลอก",
+            width=8,
+            command=lambda: self._copy_text_value(self.reg_receipt_var.get(), "เลขใบรับเงิน (ลงทะเบียน)"),
+            style="Action.TButton",
+        ).grid(row=0, column=1)
 
         ttk.Label(sec1, text="เลขใบรับเงิน (EMS):").grid(
             row=1, column=0, sticky="w", padx=(0, 8), pady=2
         )
-        self.ems_entry = ttk.Entry(sec1, textvariable=self.ems_receipt_var)
-        self.ems_entry.grid(row=1, column=1, sticky="ew", pady=2)
+        ems_row = tk.Frame(sec1, bg="#FFFFFF")
+        ems_row.grid(row=1, column=1, sticky="ew", pady=2)
+        ems_row.columnconfigure(0, weight=1)
+        self.ems_entry = ttk.Entry(ems_row, textvariable=self.ems_receipt_var)
+        self.ems_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ttk.Button(
+            ems_row,
+            text="คัดลอก",
+            width=8,
+            command=lambda: self._copy_text_value(self.ems_receipt_var.get(), "เลขใบรับเงิน (EMS)"),
+            style="Action.TButton",
+        ).grid(row=0, column=1)
 
         ttk.Label(sec1, text="หัวข้อ / ชื่อลูกค้า:").grid(
             row=2, column=0, sticky="w", padx=(0, 8), pady=2
@@ -237,60 +254,63 @@ class ThailandPostSharerApp(tk.Tk):
 
         ttk.Label(sec2, text="ชื่อผู้รับใน LINE:").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
         self.recipient_entry = ttk.Entry(sec2, textvariable=self.recipient_var)
-        self.recipient_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
+        self.recipient_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=2)
 
         ttk.Label(sec2, text="โฟลเดอร์บันทึกไฟล์:").grid(row=1, column=0, sticky="w", padx=(0, 8), pady=2)
         self.output_entry = ttk.Entry(sec2, textvariable=self.output_dir_var)
         self.output_entry.grid(row=1, column=1, sticky="ew", pady=2)
         ttk.Button(
             sec2, text="เลือกโฟลเดอร์...", command=self._choose_output_dir, style="Action.TButton"
-        ).grid(row=1, column=2, padx=(6, 0), pady=2)
+        ).grid(row=1, column=2, padx=(6, 4), pady=2)
+        ttk.Button(
+            sec2, text="เปิดโฟลเดอร์", command=self._on_open_folder, style="Action.TButton"
+        ).grid(row=1, column=3, pady=2)
 
-        # Section 3: Action Buttons
-        sec3 = ttk.LabelFrame(container, text="3. ขั้นตอนการทำงาน", style="Card.TLabelframe")
+        # Section 3: Action Buttons (Regular Chrome + Downloads workflow)
+        sec3 = ttk.LabelFrame(container, text="3. ขั้นตอนการทำงาน (ใช้คู่กับ Chrome ปกติ)", style="Card.TLabelframe")
         sec3.pack(fill=tk.X, pady=(0, 7))
         sec3.columnconfigure(0, weight=1)
         sec3.columnconfigure(1, weight=1)
 
-        self.btn_login = ttk.Button(
+        self.btn_open_web = ttk.Button(
             sec3,
-            text="1. ล็อกอินไปรษณีย์ไทย (ครั้งแรก)",
-            command=self._on_login,
+            text="1. เปิดเว็บไปรษณีย์ (Chrome ปกติ)",
+            command=self._on_open_thailandpost,
             style="Action.TButton",
         )
-        self.btn_login.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=2)
+        self.btn_open_web.grid(row=0, column=0, sticky="ew", padx=(0, 5), pady=2)
 
         self.btn_manual = ttk.Button(
             sec3,
-            text="หรือเลือกไฟล์ Excel ที่มีอยู่แล้ว",
+            text="เลือกไฟล์ Excel เอง (1 หรือ 2 ไฟล์)",
             command=self._on_pick_existing_excel,
             style="Action.TButton",
         )
         self.btn_manual.grid(row=0, column=1, sticky="ew", padx=(5, 0), pady=2)
 
-        self.btn_fetch = ttk.Button(
+        self.btn_merge_downloads = ttk.Button(
             sec3,
-            text="2. ดึง Excel & รวมไฟล์ / ตั้งชื่อใหม่ (อัตโนมัติ)",
-            command=self._on_fetch_excel,
+            text="2. รวม 2 ไฟล์ล่าสุดจาก Downloads อัตโนมัติ (ลงทะเบียน + EMS)",
+            command=self._on_merge_latest_downloads,
             style="Primary.TButton",
         )
-        self.btn_fetch.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 3))
+        self.btn_merge_downloads.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 3))
+
+        self.btn_single_download = ttk.Button(
+            sec3,
+            text="ดึง 1 ไฟล์ล่าสุดจาก Downloads",
+            command=self._on_use_latest_single_download,
+            style="Action.TButton",
+        )
+        self.btn_single_download.grid(row=2, column=0, sticky="ew", padx=(0, 5), pady=(2, 1))
 
         self.btn_line = ttk.Button(
             sec3,
-            text="3. เปิด LINE เพื่อส่งไฟล์ (คัดลอกไฟล์ลงคลิปบอร์ดแล้ว)",
+            text="3. เปิด LINE เพื่อส่งไฟล์",
             command=self._on_open_line,
             style="Line.TButton",
         )
-        self.btn_line.grid(row=2, column=0, sticky="ew", padx=(0, 5), pady=(2, 1))
-
-        self.btn_folder = ttk.Button(
-            sec3,
-            text="เปิดโฟลเดอร์เก็บไฟล์",
-            command=self._on_open_folder,
-            style="Action.TButton",
-        )
-        self.btn_folder.grid(row=2, column=1, sticky="ew", padx=(5, 0), pady=(2, 1))
+        self.btn_line.grid(row=2, column=1, sticky="ew", padx=(5, 0), pady=(2, 1))
 
         # Section 4: Excel Status Remark Panel
         self.remark_card = ttk.LabelFrame(
@@ -347,7 +367,7 @@ class ThailandPostSharerApp(tk.Tk):
             textvariable=self.status_var,
             bg="#E2E8F0",
             fg="#1E293B",
-            wraplength=630,
+            wraplength=640,
             justify="left",
             anchor="nw",
         ).pack(fill=tk.BOTH, expand=True, pady=(1, 0))
@@ -389,6 +409,11 @@ class ThailandPostSharerApp(tk.Tk):
                 pass
         return datetime.now()
 
+    def _get_output_dir(self) -> Path:
+        output_dir = Path(self.output_dir_var.get().strip() or DEFAULT_OUTPUT_DIR)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return output_dir
+
     def _on_inputs_changed(self) -> None:
         self._update_preview()
         self._persist_settings()
@@ -412,14 +437,18 @@ class ThailandPostSharerApp(tk.Tk):
         self.cfg["output_dir"] = self.output_dir_var.get().strip() or str(DEFAULT_OUTPUT_DIR)
         save_config(self.cfg)
 
-    def _set_busy(self, busy: bool) -> None:
-        self.is_busy = busy
-        state = "disabled" if busy else "normal"
-        for btn in (self.btn_login, self.btn_fetch, self.btn_manual):
-            btn.configure(state=state)
-
     def _set_status(self, message: str) -> None:
-        self.after(0, lambda: self.status_var.set(message))
+        self.status_var.set(message)
+
+    def _copy_text_value(self, value: str, label: str) -> None:
+        clean = value.strip()
+        if not clean:
+            self._set_status(f"⚠️ ช่อง{label}ว่างอยู่")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(clean)
+        self.update()
+        self._set_status(f"📋 คัดลอก{label}: '{clean}' แล้ว — นำไปวาง (Ctrl+V) ในเว็บไปรษณีย์ไทยได้เลย")
 
     def _apply_analysis_result(self, result: AnalysisResult) -> None:
         self.remark_var.set(result.summary_text)
@@ -435,17 +464,15 @@ class ThailandPostSharerApp(tk.Tk):
         self.remark_label.configure(bg=bg, fg=fg)
         self.btn_copy_note.configure(state="normal" if result.copyable_note else "disabled")
 
-    def _inspect_and_update_remark(self, file_path: Path) -> None:
-        result = analyze_excel(file_path)
-        self.after(0, lambda: self._apply_analysis_result(result))
-
     def _on_copy_remark(self) -> None:
         if not self.latest_copyable_note:
             return
         self.clipboard_clear()
         self.clipboard_append(self.latest_copyable_note)
         self.update()
-        self._set_status("📋 คัดลอกข้อความหมายเหตุลงคลิปบอร์ดแล้ว (หากต้องการวางไฟล์ Excel ให้กดปุ่ม '3. เปิด LINE เพื่อส่งไฟล์' อีกครั้ง)")
+        self._set_status(
+            "📋 คัดลอกข้อความหมายเหตุลงคลิปบอร์ดแล้ว (หากต้องการวางไฟล์ Excel ให้กดปุ่ม '3. เปิด LINE เพื่อส่งไฟล์' อีกครั้ง)"
+        )
 
     def _choose_output_dir(self) -> None:
         chosen = filedialog.askdirectory(
@@ -457,100 +484,9 @@ class ThailandPostSharerApp(tk.Tk):
             Path(chosen).mkdir(parents=True, exist_ok=True)
             self._persist_settings()
 
-    def _on_login(self) -> None:
-        if self.is_busy:
-            return
-        self._set_busy(True)
-
-        def worker() -> None:
-            try:
-                open_login_browser(PROFILE_DIR, status_cb=self._set_status)
-            except Exception as exc:
-                self._set_status(f"เกิดข้อผิดพลาดขณะเปิดหน้าล็อกอิน: {exc}")
-                self.after(0, lambda: messagebox.showerror("ข้อผิดพลาด", str(exc)))
-            finally:
-                self.after(0, lambda: self._set_busy(False))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_fetch_excel(self) -> None:
-        if self.is_busy:
-            return
-        reg_no = self.reg_receipt_var.get().strip()
-        ems_no = self.ems_receipt_var.get().strip()
-        if not reg_no and not ems_no:
-            messagebox.showwarning("แจ้งเตือน", "กรุณากรอกเลขที่ใบรับเงินอย่างน้อย 1 ช่องครับ")
-            return
-
-        output_dir = Path(self.output_dir_var.get().strip() or DEFAULT_OUTPUT_DIR)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        filename = format_filename(
-            template_key=self._current_template_key(),
-            receipt_no=reg_no or ems_no,
-            tag=self.tag_var.get(),
-            custom_name=self.custom_name_var.get(),
-            now=self._parse_receipt_date(),
-        )
-        target_path = output_dir / filename
-
-        self._set_busy(True)
-
-        def worker() -> None:
-            try:
-                if reg_no and ems_no:
-                    with tempfile.TemporaryDirectory() as tmp_dir:
-                        downloaded = download_multiple_receipts(
-                            profile_dir=PROFILE_DIR,
-                            receipt_map={"reg": reg_no, "ems": ems_no},
-                            temp_dir=Path(tmp_dir),
-                            status_cb=self._set_status,
-                        )
-                        self._set_status("กำลังรวมไฟล์ลงทะเบียน (ด้านบน) และ EMS (ด้านล่าง)...")
-                        saved = merge_excel_files(
-                            downloaded["reg"], downloaded["ems"], target_path
-                        )
-                else:
-                    single_no = reg_no or ems_no
-                    saved = download_receipt_excel(
-                        profile_dir=PROFILE_DIR,
-                        receipt_no=single_no,
-                        target_path=target_path,
-                        status_cb=self._set_status,
-                    )
-
-                self.last_saved_file = saved
-                self._inspect_and_update_remark(saved)
-                ok, clip_msg = copy_file_to_clipboard(saved)
-                recipient = self.recipient_var.get().strip() or "ผู้รับที่ตั้งไว้"
-                if ok:
-                    self._set_status(
-                        f"✅ สำเร็จ! บันทึกไฟล์ '{saved.name}' และคัดลอกลงคลิปบอร์ดแล้ว\n"
-                        f"กดปุ่ม '3. เปิด LINE เพื่อส่งไฟล์' แล้วกด Ctrl+V ในแชทของ \"{recipient}\""
-                    )
-                else:
-                    self._set_status(f"✅ บันทึกไฟล์ '{saved.name}' แล้ว ({clip_msg})")
-            except Exception as exc:
-                self._set_status(f"❌ ไม่สำเร็จ: {exc}")
-                self.after(0, lambda: messagebox.showerror("ดึงไฟล์ไม่สำเร็จ", str(exc)))
-            finally:
-                self.after(0, lambda: self._set_busy(False))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def _on_pick_existing_excel(self) -> None:
-        if self.is_busy:
-            return
-        picked = filedialog.askopenfilename(
-            title="เลือกไฟล์ Excel ที่ดาวน์โหลดไว้แล้ว",
-            filetypes=[("Excel files", "*.xlsx *.xls *.csv"), ("All files", "*.*")],
-        )
-        if not picked:
-            return
-
-        src = Path(picked)
+    def _finalize_single_file(self, src: Path, extra_info: str = "") -> None:
         ext = src.suffix or ".xlsx"
-        output_dir = Path(self.output_dir_var.get().strip() or DEFAULT_OUTPUT_DIR)
-        output_dir.mkdir(parents=True, exist_ok=True)
+        output_dir = self._get_output_dir()
         filename = format_filename(
             template_key=self._current_template_key(),
             receipt_no=self._primary_receipt_no(),
@@ -560,23 +496,104 @@ class ThailandPostSharerApp(tk.Tk):
             now=self._parse_receipt_date(),
         )
         dest = output_dir / filename
+        if src.resolve() != dest.resolve():
+            shutil.copy2(src, dest)
 
+        self.last_saved_file = dest
+        self._apply_analysis_result(analyze_excel(dest))
+        ok, clip_msg = copy_file_to_clipboard(dest)
+        recipient = self.recipient_var.get().strip() or "ผู้รับที่ตั้งไว้"
+        prefix = f"{extra_info}\n" if extra_info else ""
+        if ok:
+            self._set_status(
+                f"{prefix}✅ ตั้งชื่อไฟล์ '{dest.name}' และคัดลอกลงคลิปบอร์ดแล้ว — กด '3. เปิด LINE เพื่อส่งไฟล์' แล้ววางในแชท \"{recipient}\""
+            )
+        else:
+            self._set_status(f"{prefix}✅ บันทึกไฟล์ '{dest.name}' แล้ว ({clip_msg})")
+
+    def _finalize_merged_files(self, file_a: Path, file_b: Path) -> None:
+        reg_file, ems_file = order_reg_and_ems(file_a, file_b)
+        output_dir = self._get_output_dir()
+        filename = format_filename(
+            template_key=self._current_template_key(),
+            receipt_no=self._primary_receipt_no(),
+            tag=self.tag_var.get(),
+            custom_name=self.custom_name_var.get(),
+            ext=".xlsx",
+            now=self._parse_receipt_date(),
+        )
+        target_path = output_dir / filename
+        saved = merge_excel_files(reg_file, ems_file, target_path)
+
+        self.last_saved_file = saved
+        self._apply_analysis_result(analyze_excel(saved))
+        ok, clip_msg = copy_file_to_clipboard(saved)
+        recipient = self.recipient_var.get().strip() or "ผู้รับที่ตั้งไว้"
+        match_info = f"จับคู่อัตโนมัติ → ลงทะเบียน (บน): {reg_file.name} | EMS (ล่าง): {ems_file.name}"
+        if ok:
+            self._set_status(
+                f"✅ รวมเป็นไฟล์ '{saved.name}' และคัดลอกลงคลิปบอร์ดแล้ว ({match_info})\n"
+                f"กด '3. เปิด LINE เพื่อส่งไฟล์' แล้วกด Ctrl+V ในแชทของ \"{recipient}\""
+            )
+        else:
+            self._set_status(f"✅ รวมไฟล์ '{saved.name}' แล้ว ({match_info}) | {clip_msg}")
+
+    def _on_open_thailandpost(self) -> None:
+        webbrowser.open(DASHBOARD_URL)
+        self._set_status(
+            "🌐 เปิดหน้าเว็บไปรษณีย์ไทยในเบราว์เซอร์ปกติแล้ว — กด 'คัดลอก' เลขใบรับเงินไปค้นหาและกดโหลด Excel ทั้ง 2 ไฟล์ จากนั้นกดปุ่ม 2 ได้เลย"
+        )
+
+    def _on_merge_latest_downloads(self) -> None:
+        downloads_dir = Path.home() / "Downloads"
+        files = find_latest_downloads(downloads_dir, count=2)
+        if len(files) < 2:
+            messagebox.showwarning(
+                "พบไฟล์ไม่ครบ 2 ไฟล์",
+                f"พบไฟล์ Excel/CSV ในโฟลเดอร์ Downloads เพียง {len(files)} ไฟล์\n"
+                "กรุณาดาวน์โหลดไฟล์ลงทะเบียนและ EMS จากหน้าเว็บก่อน หรือใช้ปุ่ม 'ดึง 1 ไฟล์ล่าสุดจาก Downloads'",
+            )
+            return
         try:
-            if src.resolve() != dest.resolve():
-                shutil.copy2(src, dest)
-            self.last_saved_file = dest
-            self._inspect_and_update_remark(dest)
-            ok, clip_msg = copy_file_to_clipboard(dest)
-            recipient = self.recipient_var.get().strip() or "ผู้รับที่ตั้งไว้"
-            if ok:
-                self._set_status(
-                    f"✅ ตั้งชื่อไฟล์ใหม่เป็น '{dest.name}' และคัดลอกลงคลิปบอร์ดแล้ว\n"
-                    f"กดปุ่ม '3. เปิด LINE เพื่อส่งไฟล์' แล้วกด Ctrl+V ในแชทของ \"{recipient}\""
-                )
-            else:
-                self._set_status(f"✅ บันทึกไฟล์ '{dest.name}' แล้ว ({clip_msg})")
+            self._finalize_merged_files(files[0], files[1])
         except Exception as exc:
-            messagebox.showerror("ข้อผิดพลาด", f"ไม่สามารถคัดลอกหรือเปลี่ยนชื่อไฟล์ได้:\n{exc}")
+            messagebox.showerror("รวมไฟล์ไม่สำเร็จ", f"เกิดข้อผิดพลาดระหว่างรวมไฟล์:\n{exc}")
+
+    def _on_use_latest_single_download(self) -> None:
+        downloads_dir = Path.home() / "Downloads"
+        files = find_latest_downloads(downloads_dir, count=1)
+        if not files:
+            messagebox.showwarning(
+                "ไม่พบไฟล์ใน Downloads",
+                f"ไม่พบไฟล์ Excel/CSV ล่าสุดใน {downloads_dir}",
+            )
+            return
+        try:
+            self._finalize_single_file(files[0], extra_info=f"ใช้ไฟล์ล่าสุดจาก Downloads: {files[0].name}")
+        except Exception as exc:
+            messagebox.showerror("ข้อผิดพลาด", f"ไม่สามารถจัดการไฟล์ได้:\n{exc}")
+
+    def _on_pick_existing_excel(self) -> None:
+        picked = filedialog.askopenfilenames(
+            title="เลือกไฟล์ Excel (เลือก 1 ไฟล์เพื่อเปลี่ยนชื่อ หรือเลือก 2 ไฟล์เพื่อรวม ลงทะเบียน + EMS)",
+            filetypes=[("Excel files", "*.xlsx *.xlsm *.csv *.xls"), ("All files", "*.*")],
+        )
+        if not picked:
+            return
+
+        paths = [Path(p) for p in picked]
+        try:
+            if len(paths) == 1:
+                self._finalize_single_file(paths[0])
+            elif len(paths) == 2:
+                self._finalize_merged_files(paths[0], paths[1])
+            else:
+                messagebox.showwarning(
+                    "เลือกเกิน 2 ไฟล์",
+                    "กรุณาเลือก 1 ไฟล์ (เปลี่ยนชื่อเดี่ยว) หรือ 2 ไฟล์ (รวมลงทะเบียน + EMS) ครับ",
+                )
+        except Exception as exc:
+            messagebox.showerror("ข้อผิดพลาด", f"ไม่สามารถจัดการไฟล์ที่เลือกได้:\n{exc}")
 
     def _on_open_line(self) -> None:
         recipient = self.recipient_var.get().strip() or "ผู้รับที่ตั้งไว้"
@@ -593,16 +610,14 @@ class ThailandPostSharerApp(tk.Tk):
         else:
             ok_line, line_msg = focus_or_open_line()
             self._set_status(
-                f"{line_msg} (ยังไม่มีไฟล์ล่าสุด — กรุณาดึงหรือเลือกไฟล์ก่อน) | แชทเป้าหมาย: \"{recipient}\""
+                f"{line_msg} (ยังไม่มีไฟล์ล่าสุด — กรุณารวมหรือเลือกไฟล์ก่อน) | แชทเป้าหมาย: \"{recipient}\""
             )
 
     def _on_open_folder(self) -> None:
         if self.last_saved_file and self.last_saved_file.exists():
             open_file_in_explorer(self.last_saved_file)
         else:
-            output_dir = Path(self.output_dir_var.get().strip() or DEFAULT_OUTPUT_DIR)
-            output_dir.mkdir(parents=True, exist_ok=True)
-            open_file_in_explorer(output_dir)
+            open_file_in_explorer(self._get_output_dir())
 
 
 if __name__ == "__main__":

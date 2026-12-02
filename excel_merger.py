@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import csv
+import re
 from pathlib import Path
-from typing import List
+from typing import List, Tuple
 
 import openpyxl
 from openpyxl.styles import Font
+
+REG_CODE_RE = re.compile(r"\bR[A-Z]\d{9}TH\b")
+EMS_CODE_RE = re.compile(r"\bE[A-Z]\d{9}TH\b")
+SUPPORTED_DOWNLOAD_EXTS = {".xlsx", ".xlsm", ".csv"}
 
 
 def _read_sheet_rows(file_path: Path) -> List[List[object]]:
@@ -66,3 +71,63 @@ def merge_excel_files(reg_path: Path, ems_path: Path, output_path: Path) -> Path
     wb.save(final_path)
     wb.close()
     return final_path
+
+
+def classify_service_type(file_path: Path) -> str:
+    """Classify an Excel/CSV export as 'reg', 'ems', or 'unknown' by tracking codes."""
+    try:
+        rows = _read_sheet_rows(file_path)
+    except Exception:
+        return "unknown"
+
+    reg_count = 0
+    ems_count = 0
+    for row in rows:
+        for cell in row:
+            if cell is None:
+                continue
+            text = str(cell).upper()
+            reg_count += len(REG_CODE_RE.findall(text))
+            ems_count += len(EMS_CODE_RE.findall(text))
+
+    if reg_count > ems_count:
+        return "reg"
+    if ems_count > reg_count:
+        return "ems"
+    return "unknown"
+
+
+def find_latest_downloads(downloads_dir: Path, count: int = 2) -> List[Path]:
+    """Return up to `count` newest .xlsx/.xlsm/.csv files from downloads_dir."""
+    if not downloads_dir.exists() or not downloads_dir.is_dir():
+        return []
+
+    candidates = [
+        p
+        for p in downloads_dir.iterdir()
+        if p.is_file()
+        and not p.name.startswith("~$")
+        and p.suffix.lower() in SUPPORTED_DOWNLOAD_EXTS
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[:count]
+
+
+def order_reg_and_ems(file_a: Path, file_b: Path) -> Tuple[Path, Path]:
+    """Return (reg_file, ems_file) regardless of download order."""
+    type_a = classify_service_type(file_a)
+    type_b = classify_service_type(file_b)
+
+    if type_a == "reg" and type_b != "reg":
+        return file_a, file_b
+    if type_b == "reg" and type_a != "reg":
+        return file_b, file_a
+    if type_a == "ems" and type_b != "ems":
+        return file_b, file_a
+    if type_b == "ems" and type_a != "ems":
+        return file_a, file_b
+
+    # Fallback: older file first (top), newer file second (bottom)
+    if file_a.stat().st_mtime <= file_b.stat().st_mtime:
+        return file_a, file_b
+    return file_b, file_a
