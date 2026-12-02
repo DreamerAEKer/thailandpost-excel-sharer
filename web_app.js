@@ -797,6 +797,14 @@ function bindDropZone(zoneEl, inputEl, onFile) {
   });
 }
 
+function getDefaultReceiptDate(today = new Date()) {
+  const d = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const dayOfWeek = d.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
+  const offset = dayOfWeek === 1 ? 3 : dayOfWeek === 0 ? 2 : 1;
+  d.setDate(d.getDate() - offset);
+  return d;
+}
+
 function initApp() {
   const savedTag = localStorage.getItem(STORAGE_KEYS.tag);
   const savedTemplate = localStorage.getItem(STORAGE_KEYS.template);
@@ -809,10 +817,10 @@ function initApp() {
       : "intl";
   el.recipientInput.value = savedRecipient !== null ? savedRecipient : "วิยะดา 🌹 ผช.ปณ.กลาง";
 
-  const today = new Date();
-  const yyyy = today.getFullYear();
-  const mm = String(today.getMonth() + 1).padStart(2, "0");
-  const dd = String(today.getDate()).padStart(2, "0");
+  const defaultDate = getDefaultReceiptDate();
+  const yyyy = defaultDate.getFullYear();
+  const mm = String(defaultDate.getMonth() + 1).padStart(2, "0");
+  const dd = String(defaultDate.getDate()).padStart(2, "0");
   el.receiptDateInput.value = `${yyyy}-${mm}-${dd}`;
 
   updatePreviewAndSave();

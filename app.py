@@ -8,7 +8,7 @@ import shutil
 import tempfile
 import threading
 import tkinter as tk
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Dict
@@ -34,6 +34,17 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "line_recipient": "วิยะดา 🌹 ผช.ปณ.กลาง",
     "output_dir": str(DEFAULT_OUTPUT_DIR),
 }
+
+
+def default_receipt_date(today: datetime | None = None) -> datetime:
+    """Return previous business day (Friday on Mon/Sun, yesterday on Tue-Sat)."""
+    base = today or datetime.now()
+    wd = base.weekday()
+    if wd == 0:  # Monday -> Friday
+        return base - timedelta(days=3)
+    if wd == 6:  # Sunday -> Friday
+        return base - timedelta(days=2)
+    return base - timedelta(days=1)
 
 
 def load_config() -> Dict[str, Any]:
@@ -80,7 +91,9 @@ class ThailandPostSharerApp(tk.Tk):
         self.reg_receipt_var = tk.StringVar(value="1050111533128")
         self.ems_receipt_var = tk.StringVar(value="1050111533112")
         self.tag_var = tk.StringVar(value=str(self.cfg.get("tag", "TLT")))
-        self.receipt_date_var = tk.StringVar(value=datetime.now().strftime("%d/%m/%Y"))
+        self.receipt_date_var = tk.StringVar(
+            value=default_receipt_date().strftime("%d/%m/%Y")
+        )
         self.template_label_var = tk.StringVar()
         self.custom_name_var = tk.StringVar(value="")
         self.preview_var = tk.StringVar(value="")
