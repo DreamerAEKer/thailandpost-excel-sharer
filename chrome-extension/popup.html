@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ไปรษณีย์ไทย Excel Auto</title>
+  <link rel="stylesheet" href="popup.css" />
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header class="popup-header">
+    <h1>📦 ไปรษณีย์ไทย Excel Auto</h1>
+    <p>ค้นหา &amp; โหลด Excel อัตโนมัติบน Chrome ที่ล็อกอินไว้</p>
+  </header>
+
+  <main class="popup-body">
+    <div class="field">
+      <label for="regReceiptInput">เลขใบรับเงิน (ลงทะเบียน)</label>
+      <input id="regReceiptInput" type="text" placeholder="เช่น 1050111533128" />
+    </div>
+
+    <div class="field">
+      <label for="emsReceiptInput">เลขใบรับเงิน (EMS)</label>
+      <input id="emsReceiptInput" type="text" placeholder="เช่น 1050111533112" />
+    </div>
+
+    <div class="field">
+      <label for="tagInput">หัวข้อ / ชื่อลูกค้า</label>
+      <div class="tag-row">
+        <input id="tagInput" type="text" placeholder="เช่น TLT หรือ TIB" />
+        <button type="button" class="pill-btn" data-tag="TLT">TLT</button>
+        <button type="button" class="pill-btn" data-tag="TIB">TIB</button>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="field">
+        <label for="receiptDateInput">วันที่ใบรับเงิน</label>
+        <input id="receiptDateInput" type="date" />
+      </div>
+      <div class="field">
+        <label for="templateSelect">รูปแบบชื่อไฟล์</label>
+        <select id="templateSelect">
+          <option value="intl">1. แบบสากล (THP_...)</option>
+          <option value="office">2. แบบที่ทำการ (...)</option>
+          <option value="thai_line">3. แบบส่งไลน์ไทย (...)</option>
+          <option value="full">4. แบบละเอียด (รวมเลข)</option>
+          <option value="custom">5. กำหนดชื่อเอง</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="field" id="customNameRow" hidden>
+      <label for="customNameInput">ตั้งชื่อไฟล์เอง</label>
+      <input id="customNameInput" type="text" placeholder="พิมพ์ชื่อไฟล์..." />
+    </div>
+
+    <div class="preview-box" id="previewBox">THP_10501_TLT_01.12.2026.xlsx</div>
+
+    <div class="btn-stack">
+      <button type="button" id="btnStart" class="btn btn-primary">
+        🚀 เริ่มดึง Excel อัตโนมัติ
+      </button>
+      <button type="button" id="btnOpenWeb" class="btn btn-secondary">
+        🌐 เปิดหน้าเว็บไปรษณีย์ไทย
+      </button>
+    </div>
+
+    <div id="statusBox" class="status-box">
+      พร้อมใช้งาน — เปิดหน้า Dashboard ที่ล็อกอินแล้วกดเริ่มได้เลย
+    </div>
+  </main>
+</body>
+</html>

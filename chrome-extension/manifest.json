@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "ไปรษณีย์ไทย Excel Auto (ลงทะเบียน + EMS)",
+  "version": "1.0.0",
+  "description": "กรอกเลขใบรับเงิน ค้นหา และดาวน์โหลด Excel อัตโนมัติบนหน้า track.thailandpost.co.th",
+  "permissions": [
+    "activeTab",
+    "tabs",
+    "scripting",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://track.thailandpost.co.th/*"
+  ],
+  "icons": {
+    "128": "icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ไปรษณีย์ไทย Excel Auto",
+    "default_icon": {
+      "128": "icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://track.thailandpost.co.th/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
