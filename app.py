@@ -85,8 +85,8 @@ class ThailandPostSharerApp(tk.Tk):
         self.latest_copyable_note: str = ""
 
         # Tk Variables
-        self.reg_receipt_var = tk.StringVar(value="1050111533128")
-        self.ems_receipt_var = tk.StringVar(value="1050111533112")
+        self.reg_receipt_var = tk.StringVar(value="105011153")
+        self.ems_receipt_var = tk.StringVar(value="105011153")
         self.tag_var = tk.StringVar(value=str(self.cfg.get("tag", "TLT")))
         self.receipt_date_var = tk.StringVar(
             value=default_receipt_date().strftime("%d/%m/%Y")

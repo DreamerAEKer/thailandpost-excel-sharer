@@ -149,8 +149,6 @@ function updateUI() {
 
   chrome.storage.local.set({
     extSettings: {
-      regReceipt: el.regReceiptInput.value,
-      emsReceipt: el.emsReceiptInput.value,
       tag: el.tagInput.value,
       template: el.templateSelect.value,
       customName: el.customNameInput.value,
@@ -196,8 +194,8 @@ async function initPopup() {
   const data = await chrome.storage.local.get(["extSettings", "autoRunState"]);
   const s = data.extSettings || {};
 
-  el.regReceiptInput.value = s.regReceipt !== undefined ? s.regReceipt : "1050111533128";
-  el.emsReceiptInput.value = s.emsReceipt !== undefined ? s.emsReceipt : "1050111533112";
+  el.regReceiptInput.value = "105011153";
+  el.emsReceiptInput.value = "105011153";
   el.tagInput.value = s.tag !== undefined ? s.tag : "TLT";
   el.templateSelect.value =
     s.template && (s.template === "custom" || TEMPLATE_PATTERNS[s.template]) ? s.template : "intl";
