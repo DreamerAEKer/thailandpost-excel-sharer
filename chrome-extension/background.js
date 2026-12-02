@@ -49,6 +49,13 @@ async function setRunState(patch) {
   return next;
 }
 
+async function appendExportHistory(entry) {
+  const prev = (await chrome.storage.local.get("exportHistory")).exportHistory;
+  const list = Array.isArray(prev) ? prev : [];
+  const next = [entry, ...list].slice(0, 30);
+  await chrome.storage.local.set({ exportHistory: next });
+}
+
 async function clearStaleRunState() {
   const state = (await chrome.storage.local.get("autoRunState")).autoRunState || null;
   if (!isAutoRunning && state && state.running) {
@@ -559,6 +566,25 @@ async function handleAutoDownload(payload) {
     // Disable raw download cancellation before saving our single final file
     isCapturingRaw = false;
     const finalDownloadId = await downloadBase64File(finalBase64, finalFilename);
+
+    const regStep = steps.find((s) => s.key === "reg");
+    const emsStep = steps.find((s) => s.key === "ems");
+    await appendExportHistory({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toLocaleString("th-TH", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }),
+      filename: finalFilename,
+      regNo: regStep ? regStep.receiptNo : "",
+      emsNo: emsStep ? emsStep.receiptNo : "",
+      totalItems: analysis.totalItems,
+      hasIssue: analysis.hasIssue,
+      downloadId: finalDownloadId,
+    });
 
     const statusText =
       regParsed && emsParsed

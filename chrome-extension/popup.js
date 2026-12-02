@@ -43,6 +43,8 @@ const el = {
   remarkText: document.getElementById("remarkText"),
   btnCopyNote: document.getElementById("btnCopyNote"),
   statusBox: document.getElementById("statusBox"),
+  historyList: document.getElementById("historyList"),
+  btnClearHistory: document.getElementById("btnClearHistory"),
   pillButtons: document.querySelectorAll(".pill-btn"),
 };
 
@@ -190,8 +192,71 @@ function renderRunState(state) {
   }
 }
 
+function renderHistory(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  el.historyList.textContent = "";
+  el.btnClearHistory.disabled = list.length === 0;
+
+  if (list.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "history-empty";
+    empty.textContent = "ยังไม่มีประวัติการดึงไฟล์";
+    el.historyList.appendChild(empty);
+    return;
+  }
+
+  for (const entry of list) {
+    const row = document.createElement("div");
+    row.className = "history-item";
+
+    const info = document.createElement("div");
+    info.className = "history-info";
+
+    const top = document.createElement("div");
+    top.className = "history-top";
+
+    const fileSpan = document.createElement("span");
+    fileSpan.className = "history-file";
+    fileSpan.textContent = entry.filename || "THP_export.xlsx";
+
+    const badge = document.createElement("span");
+    badge.className = `history-badge ${entry.hasIssue ? "warn" : "ok"}`;
+    badge.textContent = entry.hasIssue
+      ? "⚠️ พบเหตุผิดปกติ"
+      : `✅ ปกติ (${entry.totalItems || 0})`;
+
+    top.appendChild(fileSpan);
+    top.appendChild(badge);
+
+    const meta = document.createElement("div");
+    meta.className = "history-meta";
+    const parts = [];
+    if (entry.timestamp) parts.push(entry.timestamp);
+    if (entry.regNo) parts.push(`ลทบ: ${entry.regNo}`);
+    if (entry.emsNo) parts.push(`EMS: ${entry.emsNo}`);
+    meta.textContent = parts.join(" • ");
+
+    info.appendChild(top);
+    info.appendChild(meta);
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "copy-btn";
+    openBtn.textContent = "📂 เปิด";
+    openBtn.disabled = !entry.downloadId;
+    openBtn.addEventListener("click", () => {
+      if (!entry.downloadId) return;
+      chrome.runtime.sendMessage({ type: "SHOW_DOWNLOAD", downloadId: entry.downloadId });
+    });
+
+    row.appendChild(info);
+    row.appendChild(openBtn);
+    el.historyList.appendChild(row);
+  }
+}
+
 async function initPopup() {
-  const data = await chrome.storage.local.get(["extSettings", "autoRunState"]);
+  const data = await chrome.storage.local.get(["extSettings", "autoRunState", "exportHistory"]);
   const s = data.extSettings || {};
 
   el.regReceiptInput.value = "105011153";
@@ -208,6 +273,7 @@ async function initPopup() {
   el.receiptDateInput.value = `${yyyy}-${mm}-${dd}`;
 
   updateUI();
+  renderHistory(data.exportHistory);
   try {
     const live = await chrome.runtime.sendMessage({ type: "GET_STATUS" });
     if (live && live.state) {
@@ -253,6 +319,11 @@ async function initPopup() {
     el.statusBox.textContent = "📋 คัดลอกข้อความหมายเหตุลงคลิปบอร์ดแล้ว";
   });
 
+  el.btnClearHistory.addEventListener("click", async () => {
+    await chrome.storage.local.set({ exportHistory: [] });
+    renderHistory([]);
+  });
+
   el.btnStart.addEventListener("click", async () => {
     const payload = buildPayload();
     if (payload.steps.length === 0) {
@@ -289,6 +360,9 @@ async function initPopup() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === "local" && changes.autoRunState) {
       renderRunState(changes.autoRunState.newValue);
+    }
+    if (area === "local" && changes.exportHistory) {
+      renderHistory(changes.exportHistory.newValue);
     }
   });
 }
