@@ -65,16 +65,40 @@ if (!window.__thpAutoListenerAttached) {
   }
 
   function findExcelButton() {
-    const candidates = Array.from(document.querySelectorAll("button, a, [role='button']"));
-    const exact = candidates.find(
-      (b) => isVisible(b) && (b.textContent || "").trim().toLowerCase() === "excel"
-    );
-    if (exact) return exact;
-    return (
-      candidates.find(
-        (b) => isVisible(b) && (b.textContent || "").toLowerCase().includes("excel")
-      ) || null
-    );
+    const candidates = Array.from(
+      document.querySelectorAll("button, a, [role='button'], div, span, label, p")
+    ).filter((el) => {
+      if (!isVisible(el)) return false;
+      const txt = (el.textContent || "").trim().toLowerCase();
+      return txt === "excel" && !txt.includes("ผลการค้นหา");
+    });
+
+    if (candidates.length === 0) return null;
+
+    // Pick deepest element (fewest children, smallest area)
+    candidates.sort((a, b) => {
+      const diff = a.children.length - b.children.length;
+      if (diff !== 0) return diff;
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return ra.width * ra.height - rb.width * rb.height;
+    });
+
+    const match = candidates[0];
+    const parent = match.parentElement;
+    if (parent && isVisible(parent)) {
+      const parentTag = parent.tagName.toLowerCase();
+      const parentCursor = window.getComputedStyle(parent).cursor;
+      if (
+        parentTag === "button" ||
+        parentTag === "a" ||
+        parent.getAttribute("role") === "button" ||
+        parentCursor === "pointer"
+      ) {
+        return parent;
+      }
+    }
+    return match;
   }
 
   function setNativeInputValue(input, value) {

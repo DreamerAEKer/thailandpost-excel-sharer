@@ -132,7 +132,7 @@ async function handleAutoDownload(payload) {
 
       pendingFilename = step.filename;
       currentDownloadId = null;
-      const downloadPromise = waitForDownloadComplete(25000);
+      const downloadPromise = waitForDownloadComplete(45000);
 
       const res = await chrome.tabs.sendMessage(tab.id, {
         type: "RUN_SEARCH_AND_EXPORT",
