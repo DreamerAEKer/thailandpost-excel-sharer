@@ -35,6 +35,7 @@ const el = {
   templateSelect: document.getElementById("templateSelect"),
   customNameRow: document.getElementById("customNameRow"),
   customNameInput: document.getElementById("customNameInput"),
+  includeCountCheckbox: document.getElementById("includeCountCheckbox"),
   previewBox: document.getElementById("previewBox"),
   btnStart: document.getElementById("btnStart"),
   btnShowFile: document.getElementById("btnShowFile"),
@@ -130,7 +131,8 @@ function buildPayload() {
 
   const primary = regNo || emsNo;
   const finalFilename = primary ? buildFinalFilename(primary) : "";
-  return { steps, finalFilename };
+  const includeCount = Boolean(el.includeCountCheckbox?.checked);
+  return { steps, finalFilename, includeCount };
 }
 
 function updateUI() {
@@ -154,6 +156,7 @@ function updateUI() {
       tag: el.tagInput.value,
       template: el.templateSelect.value,
       customName: el.customNameInput.value,
+      includeCount: Boolean(el.includeCountCheckbox?.checked),
     },
   });
 }
@@ -265,6 +268,7 @@ async function initPopup() {
   el.templateSelect.value =
     s.template && (s.template === "custom" || TEMPLATE_PATTERNS[s.template]) ? s.template : "intl";
   el.customNameInput.value = s.customName || "";
+  el.includeCountCheckbox.checked = s.includeCount !== undefined ? Boolean(s.includeCount) : true;
 
   const d = getDefaultReceiptDate();
   const yyyy = d.getFullYear();
@@ -292,6 +296,7 @@ async function initPopup() {
     el.receiptDateInput,
     el.templateSelect,
     el.customNameInput,
+    el.includeCountCheckbox,
   ].forEach((node) => {
     node.addEventListener("input", updateUI);
     node.addEventListener("change", updateUI);

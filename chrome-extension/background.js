@@ -402,10 +402,33 @@ function extractRowsFromBase64(base64) {
   return { bytes, rows };
 }
 
-function buildMergedWorkbookBase64(regRows, emsRows) {
+function countUniqueItems(rows) {
+  if (!rows || rows.length === 0) return 0;
+  const codes = new Set();
+  for (const row of rows) {
+    for (const cell of row) {
+      if (cell == null) continue;
+      const m = TRACKING_RE.exec(String(cell).toUpperCase());
+      if (m) codes.add(m[0]);
+    }
+  }
+  return codes.size;
+}
+
+function buildWorkbookBase64(regRows, emsRows, regCount, emsCount, includeCount) {
   const aoa = [];
+  if (includeCount) {
+    const total = regCount + emsCount;
+    aoa.push([
+      "สรุปจำนวนชิ้น",
+      `ลงทะเบียน: ${regCount} ชิ้น`,
+      `EMS: ${emsCount} ชิ้น`,
+      `รวมทั้งหมด: ${total} ชิ้น`,
+    ]);
+    aoa.push([]);
+  }
   if (regRows && regRows.length > 0) {
-    aoa.push(["=== ลงทะเบียน ==="]);
+    aoa.push([includeCount ? `=== ลงทะเบียน (${regCount} ชิ้น) ===` : "=== ลงทะเบียน ==="]);
     for (const row of regRows) aoa.push(row);
   }
   if (regRows && regRows.length > 0 && emsRows && emsRows.length > 0) {
@@ -413,7 +436,7 @@ function buildMergedWorkbookBase64(regRows, emsRows) {
     aoa.push([]);
   }
   if (emsRows && emsRows.length > 0) {
-    aoa.push(["=== EMS ==="]);
+    aoa.push([includeCount ? `=== EMS (${emsCount} ชิ้น) ===` : "=== EMS ==="]);
     for (const row of emsRows) aoa.push(row);
   }
   const wb = self.XLSX.utils.book_new();
@@ -478,6 +501,7 @@ async function handleAutoDownload(payload) {
 
   const steps = Array.isArray(payload?.steps) ? payload.steps : [];
   const finalFilename = payload?.finalFilename || "THP_export.xlsx";
+  const includeCount = payload?.includeCount !== false;
   if (steps.length === 0) {
     return { ok: false, error: "กรุณากรอกเลขใบรับเงินอย่างน้อย 1 ช่อง" };
   }
@@ -540,10 +564,19 @@ async function handleAutoDownload(payload) {
 
     const regParsed = capturedByKey.reg ? extractRowsFromBase64(capturedByKey.reg) : null;
     const emsParsed = capturedByKey.ems ? extractRowsFromBase64(capturedByKey.ems) : null;
+    const regCount = regParsed ? countUniqueItems(regParsed.rows) : 0;
+    const emsCount = emsParsed ? countUniqueItems(emsParsed.rows) : 0;
+    const totalCount = regCount + emsCount;
 
     let finalBase64;
-    if (regParsed && emsParsed) {
-      finalBase64 = buildMergedWorkbookBase64(regParsed.rows, emsParsed.rows);
+    if ((regParsed && emsParsed) || includeCount) {
+      finalBase64 = buildWorkbookBase64(
+        regParsed?.rows || null,
+        emsParsed?.rows || null,
+        regCount,
+        emsCount,
+        includeCount
+      );
     } else {
       finalBase64 = capturedByKey.reg || capturedByKey.ems;
     }
@@ -586,10 +619,11 @@ async function handleAutoDownload(payload) {
       downloadId: finalDownloadId,
     });
 
+    const countLine = `ลงทะเบียน ${regCount} ชิ้น | EMS ${emsCount} ชิ้น | รวม ${totalCount} ชิ้น`;
     const statusText =
       regParsed && emsParsed
-        ? `✅ สำเร็จครบจบในขั้นตอนเดียว! รวมลงทะเบียน + EMS เป็นไฟล์:\n📄 ${finalFilename}`
-        : `✅ ดาวน์โหลดสำเร็จ:\n📄 ${finalFilename}`;
+        ? `✅ สำเร็จครบจบในขั้นตอนเดียว! (${countLine})\n📄 ${finalFilename}`
+        : `✅ ดาวน์โหลดสำเร็จ (${countLine})\n📄 ${finalFilename}`;
 
     await setRunState({
       running: false,
