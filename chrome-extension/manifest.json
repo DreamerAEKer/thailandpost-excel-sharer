@@ -32,6 +32,16 @@
         "https://track.thailandpost.co.th/*"
       ],
       "js": [
+        "page_capture.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://track.thailandpost.co.th/*"
+      ],
+      "js": [
         "content.js"
       ],
       "run_at": "document_idle"

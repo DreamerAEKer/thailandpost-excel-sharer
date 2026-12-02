@@ -1,11 +1,46 @@
-/* Background service worker for sequential Excel export and clean file naming */
+/* Background service worker: captures Excel exports, merges Registered + EMS, checks status, and saves 1 final file */
+
+importScripts("lib/xlsx.full.min.js");
 
 const DASHBOARD_URL = "https://track.thailandpost.co.th/dashboard";
 
+const THAI_MONTH_MAP = {
+  "ม.ค.": 1,
+  "ก.พ.": 2,
+  "มี.ค.": 3,
+  "เม.ย.": 4,
+  "พ.ค.": 5,
+  "มิ.ย.": 6,
+  "ก.ค.": 7,
+  "ส.ค.": 8,
+  "ก.ย.": 9,
+  "ต.ค.": 10,
+  "พ.ย.": 11,
+  "ธ.ค.": 12,
+  "มกราคม": 1,
+  "กุมภาพันธ์": 2,
+  "มีนาคม": 3,
+  "เมษายน": 4,
+  "พฤษภาคม": 5,
+  "มิถุนายน": 6,
+  "กรกฎาคม": 7,
+  "สิงหาคม": 8,
+  "กันยายน": 9,
+  "ตุลาคม": 10,
+  "พฤศจิกายน": 11,
+  "ธันวาคม": 12,
+};
+
+const TRACKING_RE = /\b[A-Z]{2}\d{9}[A-Z]{2}\b/;
+const THAI_DATE_RE =
+  /(\d{1,2})\s+(ม\.ค\.|ก\.พ\.|มี\.ค\.|เม\.ย\.|พ\.ค\.|มิ\.ย\.|ก\.ค\.|ส\.ค\.|ก\.ย\.|ต\.ค\.|พ\.ย\.|ธ\.ค\.|มกราคม|กุมภาพันธ์|มีนาคม|เมษายน|พฤษภาคม|มิถุนายน|กรกฎาคม|สิงหาคม|กันยายน|ตุลาคม|พฤศจิกายน|ธันวาคม)\s+(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
+const NUMERIC_DMY_RE =
+  /(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
+const ISO_YMD_RE =
+  /(\d{4})[/\-](\d{1,2})[/\-](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/;
+
 let isAutoRunning = false;
-let pendingFilename = null;
-let currentDownloadId = null;
-let downloadResolver = null;
+let isCapturingRaw = false;
 
 async function setRunState(patch) {
   const prev = (await chrome.storage.local.get("autoRunState")).autoRunState || {};
@@ -13,58 +48,373 @@ async function setRunState(patch) {
   await chrome.storage.local.set({ autoRunState: next });
 }
 
-function getExtensionFromPath(filename) {
-  const idx = (filename || "").lastIndexOf(".");
-  if (idx === -1) return ".xlsx";
-  const ext = filename.slice(idx).toLowerCase();
-  return [".xlsx", ".xls", ".xlsm", ".csv"].includes(ext) ? ext : ".xlsx";
+// Cancel intermediate raw downloads from the page while we capture Blob bytes in memory
+chrome.downloads.onCreated.addListener((item) => {
+  if (!isCapturingRaw) return;
+  chrome.downloads.cancel(item.id, () => {
+    void chrome.runtime.lastError;
+    chrome.downloads.erase({ id: item.id }, () => {
+      void chrome.runtime.lastError;
+    });
+  });
+});
+
+function base64ToUint8Array(base64) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
 }
 
-chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  if (!isAutoRunning || !pendingFilename) {
-    return false;
+function uint8ArrayToBase64(bytes) {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, slice);
   }
-  const actualExt = getExtensionFromPath(item.filename);
-  const desiredBase = pendingFilename.replace(/\.(xlsx|xls|xlsm|csv)$/i, "");
-  const finalName = `${desiredBase}${actualExt}`;
-  currentDownloadId = item.id;
-  suggest({ filename: finalName, conflictAction: "uniquify" });
-  return false;
-});
+  return btoa(binary);
+}
 
-chrome.downloads.onCreated.addListener((item) => {
-  if (isAutoRunning && currentDownloadId === null) {
-    currentDownloadId = item.id;
+function normalizeYear(year) {
+  let y = year;
+  if (y < 100) y = y >= 40 ? 2500 + y : 2000 + y;
+  if (y > 2400) y -= 543;
+  return y;
+}
+
+function parseDateValue(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    const y = normalizeYear(val.getFullYear());
+    return new Date(y, val.getMonth(), val.getDate(), val.getHours(), val.getMinutes(), val.getSeconds());
   }
-});
-
-chrome.downloads.onChanged.addListener((delta) => {
-  if (!isAutoRunning || !downloadResolver) return;
-  if (currentDownloadId !== null && delta.id !== currentDownloadId) return;
-  if (delta.state && (delta.state.current === "complete" || delta.state.current === "interrupted")) {
-    const resolve = downloadResolver;
-    downloadResolver = null;
-    resolve(delta.state.current);
+  if (typeof val === "number" && val > 20000 && val < 90000 && self.XLSX?.SSF) {
+    const parsed = self.XLSX.SSF.parse_date_code(val);
+    if (parsed) {
+      return new Date(
+        normalizeYear(parsed.y),
+        parsed.m - 1,
+        parsed.d,
+        parsed.H || 0,
+        parsed.M || 0,
+        parsed.S || 0
+      );
+    }
   }
-});
+  const text = String(val).trim();
+  if (!text) return null;
 
-function waitForDownloadComplete(timeoutMs = 25000) {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      if (downloadResolver) {
-        downloadResolver = null;
-        resolve("timeout");
+  let m = THAI_DATE_RE.exec(text);
+  if (m) {
+    return new Date(
+      normalizeYear(parseInt(m[3], 10)),
+      THAI_MONTH_MAP[m[2]] - 1,
+      parseInt(m[1], 10),
+      m[4] ? parseInt(m[4], 10) : 0,
+      m[5] ? parseInt(m[5], 10) : 0,
+      m[6] ? parseInt(m[6], 10) : 0
+    );
+  }
+  m = ISO_YMD_RE.exec(text);
+  if (m) {
+    return new Date(
+      normalizeYear(parseInt(m[1], 10)),
+      parseInt(m[2], 10) - 1,
+      parseInt(m[3], 10),
+      m[4] ? parseInt(m[4], 10) : 0,
+      m[5] ? parseInt(m[5], 10) : 0,
+      m[6] ? parseInt(m[6], 10) : 0
+    );
+  }
+  m = NUMERIC_DMY_RE.exec(text);
+  if (m) {
+    return new Date(
+      normalizeYear(parseInt(m[3], 10)),
+      parseInt(m[2], 10) - 1,
+      parseInt(m[1], 10),
+      m[4] ? parseInt(m[4], 10) : 0,
+      m[5] ? parseInt(m[5], 10) : 0,
+      m[6] ? parseInt(m[6], 10) : 0
+    );
+  }
+  return null;
+}
+
+function parseTimeOnly(val) {
+  if (!val) return null;
+  if (val instanceof Date && !Number.isNaN(val.getTime())) {
+    return { h: val.getHours(), m: val.getMinutes(), s: val.getSeconds() };
+  }
+  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(String(val).trim());
+  if (!m) return null;
+  return { h: parseInt(m[1], 10), m: parseInt(m[2], 10), s: parseInt(m[3] || "0", 10) };
+}
+
+function detectColumns(rows) {
+  const trackingKw = ["เลขที่", "เลขพัสดุ", "รหัสสิ่งของ", "หมายเลขสิ่งของ", "รหัสพัสดุ", "barcode", "tracking", "item"];
+  const statusKw = ["สถานะ", "รายละเอียด", "คำอธิบาย", "เหตุการณ์", "status", "description", "detail"];
+  const dateKw = ["วันที่", "วัน", "date", "timestamp"];
+  const timeKw = ["เวลา", "time"];
+
+  const maxScan = Math.min(rows.length, 20);
+  for (let r = 0; r < maxScan; r++) {
+    const row = rows[r] || [];
+    let tCol = null;
+    let sCol = null;
+    let dCol = null;
+    let tmCol = null;
+    for (let c = 0; c < row.length; c++) {
+      const txt = String(row[c] ?? "").trim().toLowerCase();
+      if (!txt) continue;
+      if (tCol === null && trackingKw.some((k) => txt.includes(k))) tCol = c;
+      if (sCol === null && statusKw.some((k) => txt.includes(k))) sCol = c;
+      if (dCol === null && dateKw.some((k) => txt.includes(k))) dCol = c;
+      else if (tmCol === null && timeKw.some((k) => txt.includes(k))) tmCol = c;
+    }
+    if (sCol !== null || tCol !== null) {
+      return { startRow: r + 1, tCol, sCol, dCol, tmCol };
+    }
+  }
+  return { startRow: 0, tCol: null, sCol: null, dCol: null, tmCol: null };
+}
+
+function sameLocalDate(a, b) {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+function isDepositStatus(txt) {
+  return txt.includes("รับฝาก");
+}
+
+function isBaggingOrDespatchStatus(txt) {
+  return txt.includes("ใส่ของลงถุง") || txt.includes("สิ่งของส่งออกจาก");
+}
+
+function analyzeRows(rows) {
+  if (!rows || rows.length === 0) {
+    return { totalItems: 0, issues: [] };
+  }
+
+  const { startRow, tCol, sCol, dCol, tmCol } = detectColumns(rows);
+  const grouped = new Map();
+  const allTrackings = new Set();
+
+  for (let r = startRow; r < rows.length; r++) {
+    const row = rows[r] || [];
+    let tracking = "";
+    if (tCol !== null && row[tCol] != null) {
+      tracking = String(row[tCol]).trim();
+    }
+    if (!tracking) {
+      for (const cell of row) {
+        if (cell == null) continue;
+        const m = TRACKING_RE.exec(String(cell).toUpperCase());
+        if (m) {
+          tracking = m[0];
+          break;
+        }
       }
-    }, timeoutMs);
+    }
+    if (tracking) allTrackings.add(tracking);
 
-    downloadResolver = (state) => {
-      clearTimeout(timer);
-      resolve(state);
+    let statusText = "";
+    if (sCol !== null && row[sCol] != null) {
+      statusText = String(row[sCol]).trim();
+    }
+    if (!isDepositStatus(statusText) && !isBaggingOrDespatchStatus(statusText)) {
+      for (const cell of row) {
+        if (cell == null) continue;
+        const txt = String(cell).trim();
+        if (isDepositStatus(txt) || isBaggingOrDespatchStatus(txt)) {
+          statusText = txt;
+          break;
+        }
+      }
+    }
+
+    const isDeposit = isDepositStatus(statusText);
+    const isBagging = isBaggingOrDespatchStatus(statusText);
+    if (!isDeposit && !isBagging) continue;
+
+    let dt = null;
+    if (dCol !== null) {
+      dt = parseDateValue(row[dCol]);
+      if (dt && tmCol !== null) {
+        const tm = parseTimeOnly(row[tmCol]);
+        if (tm && dt.getHours() === 0 && dt.getMinutes() === 0 && dt.getSeconds() === 0) {
+          dt.setHours(tm.h, tm.m, tm.s, 0);
+        }
+      }
+    }
+    if (!dt) {
+      for (const cell of row) {
+        dt = parseDateValue(cell);
+        if (dt) break;
+      }
+    }
+
+    const key = tracking || "ไม่ระบุเลขสิ่งของ";
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push({ rowIdx: r, dt, statusText, isDeposit, isBagging });
+  }
+
+  const totalItems = allTrackings.size > 0 ? allTrackings.size : grouped.size;
+  const issues = [];
+
+  for (const [tracking, events] of grouped.entries()) {
+    events.sort((a, b) => {
+      if (a.dt && b.dt) return a.dt.getTime() - b.dt.getTime() || a.rowIdx - b.rowIdx;
+      if (a.dt && !b.dt) return -1;
+      if (!a.dt && b.dt) return 1;
+      return a.rowIdx - b.rowIdx;
+    });
+
+    const deposits = events.filter((e) => e.isDeposit);
+    const baggings = events.filter((e) => e.isBagging);
+    const reasons = [];
+
+    if (deposits.length > 0 && baggings.length > 0) {
+      const firstDep = deposits[0];
+      const firstBag = baggings[0];
+      const bagBeforeDep =
+        firstDep.dt && firstBag.dt
+          ? firstBag.dt.getTime() < firstDep.dt.getTime()
+          : firstBag.rowIdx < firstDep.rowIdx;
+      if (bagBeforeDep) {
+        reasons.push("มีสถานะ 'ใส่ของลงถุง/ส่งออก' ก่อน 'รับฝาก'");
+      }
+    }
+
+    let missingSameDay = false;
+    for (const dep of deposits) {
+      if (dep.dt) {
+        const hasSameDayBag = baggings.some(
+          (b) => b.dt && sameLocalDate(b.dt, dep.dt) && b.dt.getTime() >= dep.dt.getTime()
+        );
+        if (!hasSameDayBag) {
+          missingSameDay = true;
+          break;
+        }
+      } else {
+        const hasBagAfter = baggings.some((b) => b.rowIdx > dep.rowIdx);
+        if (!hasBagAfter) {
+          missingSameDay = true;
+          break;
+        }
+      }
+    }
+
+    if (missingSameDay) {
+      reasons.push("รับฝากในวันนั้นแล้วไม่มี 'ใส่ของลงถุง/ส่งออก'");
+    }
+
+    if (reasons.length > 0) {
+      issues.push(`${tracking}: ${reasons.join(" และ ")}`);
+    }
+  }
+
+  return { totalItems, issues };
+}
+
+function formatAnalysisResult(issues, totalItems, filename) {
+  if (issues.length > 0) {
+    const shown = issues.slice(0, 10);
+    const extra = issues.length - shown.length;
+    const summaryLines = [
+      `⚠️ หมายเหตุ: ไฟล์นี้มีเหตุดังกล่าว (${issues.length} รายการ จาก ${totalItems} ชิ้น):`,
+      ...shown.map((item) => `• ${item}`),
+    ];
+    if (extra > 0) summaryLines.push(`... และอีก ${extra} รายการ`);
+
+    const copyLines = [
+      `หมายเหตุ: ไฟล์ ${filename} พบสถานะรับฝาก/ส่งออกผิดปกติ (${issues.length} รายการ)`,
+      ...shown.map((item) => `- ${item}`),
+    ];
+    if (extra > 0) copyLines.push(`... และอีก ${extra} รายการ`);
+
+    return {
+      hasIssue: true,
+      totalItems,
+      summaryText: summaryLines.join("\n"),
+      copyableNote: copyLines.join("\n"),
     };
+  }
+
+  if (totalItems > 0) {
+    return {
+      hasIssue: false,
+      totalItems,
+      summaryText: `✅ ตรวจสอบสถานะแล้ว (${totalItems} รายการ): รับฝากและใส่ของลงถุง/ส่งออกตามลำดับปกติ`,
+      copyableNote: "",
+    };
+  }
+
+  return {
+    hasIssue: false,
+    totalItems: 0,
+    summaryText: "ℹ️ ไม่พบข้อมูลรายการสถานะในไฟล์นี้",
+    copyableNote: "",
+  };
+}
+
+function extractRowsFromBase64(base64) {
+  const bytes = base64ToUint8Array(base64);
+  const wb = self.XLSX.read(bytes, { type: "array", cellDates: false });
+  const sheet = wb.Sheets[wb.SheetNames[0]];
+  const rows = self.XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+  return { bytes, rows };
+}
+
+function buildMergedWorkbookBase64(regRows, emsRows) {
+  const aoa = [];
+  if (regRows && regRows.length > 0) {
+    aoa.push(["=== ลงทะเบียน ==="]);
+    for (const row of regRows) aoa.push(row);
+  }
+  if (regRows && regRows.length > 0 && emsRows && emsRows.length > 0) {
+    aoa.push([]);
+    aoa.push([]);
+  }
+  if (emsRows && emsRows.length > 0) {
+    aoa.push(["=== EMS ==="]);
+    for (const row of emsRows) aoa.push(row);
+  }
+  const wb = self.XLSX.utils.book_new();
+  const ws = self.XLSX.utils.aoa_to_sheet(aoa);
+  self.XLSX.utils.book_append_sheet(wb, ws, "รวมรายการ");
+  const out = self.XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  return uint8ArrayToBase64(new Uint8Array(out));
+}
+
+function downloadBase64File(base64, filename) {
+  return new Promise((resolve, reject) => {
+    const dataUrl = `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${base64}`;
+    chrome.downloads.download(
+      { url: dataUrl, filename, conflictAction: "uniquify" },
+      (downloadId) => {
+        if (chrome.runtime.lastError || !downloadId) {
+          reject(new Error(chrome.runtime.lastError?.message || "ดาวน์โหลดไฟล์ไม่สำเร็จ"));
+          return;
+        }
+        resolve(downloadId);
+      }
+    );
   });
 }
 
-async function ensureContentScript(tabId) {
+async function ensureScriptsInjected(tabId) {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ["page_capture.js"],
+    world: "MAIN",
+  });
   try {
     const pong = await chrome.tabs.sendMessage(tabId, { type: "PING" });
     if (pong && pong.ok) return true;
@@ -97,6 +447,7 @@ async function handleAutoDownload(payload) {
   }
 
   const steps = Array.isArray(payload?.steps) ? payload.steps : [];
+  const finalFilename = payload?.finalFilename || "THP_export.xlsx";
   if (steps.length === 0) {
     return { ok: false, error: "กรุณากรอกเลขใบรับเงินอย่างน้อย 1 ช่อง" };
   }
@@ -105,102 +456,130 @@ async function handleAutoDownload(payload) {
   if (!tab) {
     await chrome.tabs.create({ url: DASHBOARD_URL, active: true });
     const msg = "เปิดหน้าเว็บไปรษณีย์ไทยให้แล้ว — กรุณาล็อกอิน (หากยังไม่ได้เข้า) แล้วกดปุ่มเริ่มใหม่อีกครั้ง";
-    await setRunState({ running: false, isError: false, statusText: msg, completedFiles: [] });
+    await setRunState({ running: false, isError: false, statusText: msg, analysis: null, finalDownloadId: null });
     return { ok: false, error: msg };
   }
 
   if ((tab.url || "").toLowerCase().includes("/login")) {
     const msg = "กรุณาล็อกอินในหน้าเว็บไปรษณีย์ไทยก่อน แล้วกดปุ่มเริ่มใหม่อีกครั้ง";
-    await setRunState({ running: false, isError: true, statusText: msg, completedFiles: [] });
+    await setRunState({ running: false, isError: true, statusText: msg, analysis: null, finalDownloadId: null });
     return { ok: false, error: msg };
   }
 
   isAutoRunning = true;
-  const completedFiles = [];
+  isCapturingRaw = true;
+  const capturedByKey = {};
 
   try {
-    await ensureContentScript(tab.id);
+    await ensureScriptsInjected(tab.id);
 
     for (let i = 0; i < steps.length; i++) {
       const step = steps[i];
       await setRunState({
         running: true,
         isError: false,
-        statusText: `(${i + 1}/${steps.length}) กำลังค้นหาและดาวน์โหลด [${step.label}] เลขที่ ${step.receiptNo}...`,
-        completedFiles,
+        statusText: `(${i + 1}/${steps.length}) กำลังค้นหาและดึงข้อมูล [${step.label}] เลขที่ ${step.receiptNo}...`,
+        analysis: null,
+        finalDownloadId: null,
       });
-
-      pendingFilename = step.filename;
-      currentDownloadId = null;
-      const downloadPromise = waitForDownloadComplete(45000);
 
       const res = await chrome.tabs.sendMessage(tab.id, {
         type: "RUN_SEARCH_AND_EXPORT",
         receiptNo: step.receiptNo,
-        stepLabel: step.label,
+        stepIndex: i,
       });
 
-      if (!res || !res.ok) {
+      if (!res || !res.ok || !res.base64) {
         const errText = res?.error || `ดึงไฟล์ [${step.label}] ไม่สำเร็จ`;
         await setRunState({
           running: false,
           isError: true,
           statusText: `❌ ${errText}`,
-          completedFiles,
         });
         return { ok: false, error: errText };
       }
 
-      const dlState = await downloadPromise;
-      if (dlState === "interrupted") {
-        const errText = `การดาวน์โหลดไฟล์ [${step.label}] ถูกยกเลิก`;
-        await setRunState({
-          running: false,
-          isError: true,
-          statusText: `❌ ${errText}`,
-          completedFiles,
-        });
-        return { ok: false, error: errText };
-      }
-
-      completedFiles.push(step.filename);
-      pendingFilename = null;
-      currentDownloadId = null;
+      capturedByKey[step.key] = res.base64;
     }
 
-    const doneText =
-      completedFiles.length === 2
-        ? `✅ ดาวน์โหลดครบ 2 ไฟล์แล้ว!\n• ${completedFiles[0]}\n• ${completedFiles[1]}\nกดปุ่ม 2 ในโปรแกรมคอม (run.bat) เพื่อรวมเป็นไฟล์เดียวและส่ง LINE ได้เลย`
-        : `✅ ดาวน์โหลดสำเร็จ: ${completedFiles[0]}\nพร้อมส่ง LINE หรือเปิดรวม/ตรวจสถานะในโปรแกรมได้ทันที`;
+    await setRunState({
+      running: true,
+      isError: false,
+      statusText: "กำลังรวมไฟล์และตรวจสอบสถานะรับฝาก / ใส่ของลงถุง...",
+    });
+
+    const regParsed = capturedByKey.reg ? extractRowsFromBase64(capturedByKey.reg) : null;
+    const emsParsed = capturedByKey.ems ? extractRowsFromBase64(capturedByKey.ems) : null;
+
+    let finalBase64;
+    if (regParsed && emsParsed) {
+      finalBase64 = buildMergedWorkbookBase64(regParsed.rows, emsParsed.rows);
+    } else {
+      finalBase64 = capturedByKey.reg || capturedByKey.ems;
+    }
+
+    const combinedIssues = [];
+    let totalItems = 0;
+    if (regParsed) {
+      const r = analyzeRows(regParsed.rows);
+      totalItems += r.totalItems;
+      r.issues.forEach((item) => combinedIssues.push(emsParsed ? `[ลงทะเบียน] ${item}` : item));
+    }
+    if (emsParsed) {
+      const r = analyzeRows(emsParsed.rows);
+      totalItems += r.totalItems;
+      r.issues.forEach((item) => combinedIssues.push(regParsed ? `[EMS] ${item}` : item));
+    }
+
+    const analysis = formatAnalysisResult(combinedIssues, totalItems, finalFilename);
+
+    // Disable raw download cancellation before saving our single final file
+    isCapturingRaw = false;
+    const finalDownloadId = await downloadBase64File(finalBase64, finalFilename);
+
+    const statusText =
+      regParsed && emsParsed
+        ? `✅ สำเร็จครบจบในขั้นตอนเดียว! รวมลงทะเบียน + EMS เป็นไฟล์:\n📄 ${finalFilename}`
+        : `✅ ดาวน์โหลดสำเร็จ:\n📄 ${finalFilename}`;
 
     await setRunState({
       running: false,
       isError: false,
-      statusText: doneText,
-      completedFiles,
+      statusText,
+      analysis,
+      finalFilename,
+      finalDownloadId,
     });
-    return { ok: true, completedFiles };
+    return { ok: true, finalFilename, finalDownloadId, analysis };
   } catch (err) {
     const errText = err?.message || String(err);
     await setRunState({
       running: false,
       isError: true,
       statusText: `❌ เกิดข้อผิดพลาด: ${errText}`,
-      completedFiles,
     });
     return { ok: false, error: errText };
   } finally {
+    isCapturingRaw = false;
     isAutoRunning = false;
-    pendingFilename = null;
-    currentDownloadId = null;
-    downloadResolver = null;
   }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || message.type !== "START_AUTO_DOWNLOAD") return false;
-  handleAutoDownload(message.payload)
-    .then((res) => sendResponse(res))
-    .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
-  return true;
+  if (!message || !message.type) return false;
+
+  if (message.type === "START_AUTO_DOWNLOAD") {
+    handleAutoDownload(message.payload)
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+
+  if (message.type === "SHOW_DOWNLOAD" && message.downloadId) {
+    chrome.downloads.show(message.downloadId);
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  return false;
 });

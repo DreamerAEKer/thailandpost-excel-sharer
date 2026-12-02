@@ -1,4 +1,4 @@
-/* Popup logic for ไปรษณีย์ไทย Excel Auto Chrome Extension */
+/* Popup logic for ไปรษณีย์ไทย Excel Auto (all-in-one extension) */
 
 const DASHBOARD_URL = "https://track.thailandpost.co.th/dashboard";
 
@@ -24,6 +24,9 @@ const TEMPLATE_PATTERNS = {
   full: "{office}_{tag}_{receipt}_{dd}.{mm}.{yyyy}",
 };
 
+let latestAnalysis = null;
+let latestDownloadId = null;
+
 const el = {
   regReceiptInput: document.getElementById("regReceiptInput"),
   emsReceiptInput: document.getElementById("emsReceiptInput"),
@@ -34,7 +37,11 @@ const el = {
   customNameInput: document.getElementById("customNameInput"),
   previewBox: document.getElementById("previewBox"),
   btnStart: document.getElementById("btnStart"),
+  btnShowFile: document.getElementById("btnShowFile"),
   btnOpenWeb: document.getElementById("btnOpenWeb"),
+  remarkPanel: document.getElementById("remarkPanel"),
+  remarkText: document.getElementById("remarkText"),
+  btnCopyNote: document.getElementById("btnCopyNote"),
   statusBox: document.getElementById("statusBox"),
   pillButtons: document.querySelectorAll(".pill-btn"),
 };
@@ -77,7 +84,7 @@ function collapseEmptyTokens(stem) {
     .replace(/^[ _-]+|[ _-]+$/g, "");
 }
 
-function buildStem(receiptNo) {
+function buildFinalFilename(primaryReceiptNo) {
   const dt = getSelectedDate();
   const dd = String(dt.getDate()).padStart(2, "0");
   const mm = String(dt.getMonth() + 1).padStart(2, "0");
@@ -86,14 +93,15 @@ function buildStem(receiptNo) {
   const thYy = String((dt.getFullYear() + 543) % 100).padStart(2, "0");
 
   const key = el.templateSelect.value;
-  const receiptClean = sanitizeFilename(receiptNo);
-  const office = extractOfficeCode(receiptNo);
+  const receiptClean = sanitizeFilename(primaryReceiptNo);
+  const office = extractOfficeCode(primaryReceiptNo);
   const tagClean = sanitizeFilename(el.tagInput.value);
 
   if (key === "custom") {
     let base = sanitizeFilename(el.customNameInput.value);
     base = base.replace(/\.(xlsx|xls|xlsm|csv)$/i, "");
-    return base || receiptClean || `THP_${dd}.${mm}.${yyyy}`;
+    const stem = base || receiptClean || `THP_${dd}.${mm}.${yyyy}`;
+    return `${stem}.xlsx`;
   }
 
   const pattern = TEMPLATE_PATTERNS[key] || TEMPLATE_PATTERNS.intl;
@@ -107,34 +115,20 @@ function buildStem(receiptNo) {
     .replace("{th_month}", thMonth)
     .replace("{th_yy}", thYy);
 
-  return collapseEmptyTokens(sanitizeFilename(rendered)) || `THP_${dd}.${mm}.${yyyy}`;
+  const stem = collapseEmptyTokens(sanitizeFilename(rendered)) || `THP_${dd}.${mm}.${yyyy}`;
+  return `${stem}.xlsx`;
 }
 
-function buildSteps() {
+function buildPayload() {
   const regNo = el.regReceiptInput.value.trim();
   const emsNo = el.emsReceiptInput.value.trim();
-  const both = Boolean(regNo && emsNo);
   const steps = [];
+  if (regNo) steps.push({ key: "reg", label: "ลงทะเบียน", receiptNo: regNo });
+  if (emsNo) steps.push({ key: "ems", label: "EMS", receiptNo: emsNo });
 
-  if (regNo) {
-    const stem = buildStem(regNo);
-    steps.push({
-      key: "reg",
-      label: "ลงทะเบียน",
-      receiptNo: regNo,
-      filename: both ? `${stem}_ลงทะเบียน.xlsx` : `${stem}.xlsx`,
-    });
-  }
-  if (emsNo) {
-    const stem = buildStem(emsNo);
-    steps.push({
-      key: "ems",
-      label: "EMS",
-      receiptNo: emsNo,
-      filename: both ? `${stem}_EMS.xlsx` : `${stem}.xlsx`,
-    });
-  }
-  return steps;
+  const primary = regNo || emsNo;
+  const finalFilename = primary ? buildFinalFilename(primary) : "";
+  return { steps, finalFilename };
 }
 
 function updateUI() {
@@ -146,11 +140,11 @@ function updateUI() {
     btn.classList.toggle("active", (btn.dataset.tag || "").toUpperCase() === tagUpper);
   });
 
-  const steps = buildSteps();
+  const { steps, finalFilename } = buildPayload();
   if (steps.length === 0) {
     el.previewBox.textContent = "กรุณากรอกเลขใบรับเงินอย่างน้อย 1 ช่อง";
   } else {
-    el.previewBox.textContent = steps.map((s) => s.filename).join("\n");
+    el.previewBox.textContent = finalFilename;
   }
 
   chrome.storage.local.set({
@@ -169,10 +163,32 @@ function renderRunState(state) {
   el.btnStart.disabled = Boolean(state.running);
   el.statusBox.textContent = state.statusText || "พร้อมใช้งาน";
   el.statusBox.classList.remove("is-error", "is-ok");
+
   if (state.isError) {
     el.statusBox.classList.add("is-error");
-  } else if (!state.running && state.completedFiles && state.completedFiles.length > 0) {
+  } else if (!state.running && state.finalDownloadId) {
     el.statusBox.classList.add("is-ok");
+  }
+
+  latestDownloadId = state.finalDownloadId || null;
+  el.btnShowFile.disabled = !latestDownloadId;
+
+  latestAnalysis = state.analysis || null;
+  el.remarkPanel.classList.remove("remark-neutral", "remark-ok", "remark-warn");
+  if (latestAnalysis) {
+    el.remarkText.textContent = latestAnalysis.summaryText;
+    if (latestAnalysis.hasIssue) {
+      el.remarkPanel.classList.add("remark-warn");
+    } else if (latestAnalysis.totalItems > 0) {
+      el.remarkPanel.classList.add("remark-ok");
+    } else {
+      el.remarkPanel.classList.add("remark-neutral");
+    }
+    el.btnCopyNote.disabled = !latestAnalysis.copyableNote;
+  } else {
+    el.remarkPanel.classList.add("remark-neutral");
+    el.remarkText.textContent = "ยังไม่มีการตรวจสอบ (ระบบจะตรวจอัตโนมัติหลังดึงข้อมูล)";
+    el.btnCopyNote.disabled = true;
   }
 }
 
@@ -221,9 +237,20 @@ async function initPopup() {
     chrome.tabs.create({ url: DASHBOARD_URL, active: true });
   });
 
+  el.btnShowFile.addEventListener("click", () => {
+    if (!latestDownloadId) return;
+    chrome.runtime.sendMessage({ type: "SHOW_DOWNLOAD", downloadId: latestDownloadId });
+  });
+
+  el.btnCopyNote.addEventListener("click", async () => {
+    if (!latestAnalysis?.copyableNote) return;
+    await navigator.clipboard.writeText(latestAnalysis.copyableNote);
+    el.statusBox.textContent = "📋 คัดลอกข้อความหมายเหตุลงคลิปบอร์ดแล้ว";
+  });
+
   el.btnStart.addEventListener("click", async () => {
-    const steps = buildSteps();
-    if (steps.length === 0) {
+    const payload = buildPayload();
+    if (payload.steps.length === 0) {
       renderRunState({
         running: false,
         isError: true,
@@ -233,13 +260,14 @@ async function initPopup() {
     }
 
     el.btnStart.disabled = true;
+    el.btnShowFile.disabled = true;
     el.statusBox.classList.remove("is-error", "is-ok");
     el.statusBox.textContent = "กำลังเริ่มทำงานบนหน้าเว็บไปรษณีย์ไทย...";
 
     try {
       const response = await chrome.runtime.sendMessage({
         type: "START_AUTO_DOWNLOAD",
-        payload: { steps },
+        payload,
       });
       if (response && !response.ok && response.error) {
         renderRunState({ running: false, isError: true, statusText: `❌ ${response.error}` });

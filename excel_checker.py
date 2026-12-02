@@ -186,7 +186,7 @@ def _read_rows(file_path: Path) -> List[List[object]]:
 
 def _detect_columns(rows: List[List[object]]) -> Tuple[int, Optional[int], Optional[int], Optional[int], Optional[int]]:
     """Return (data_start_row, tracking_col, status_col, date_col, time_col)."""
-    tracking_kw = ("เลขที่", "รหัสสิ่งของ", "หมายเลขสิ่งของ", "รหัสพัสดุ", "barcode", "tracking", "item")
+    tracking_kw = ("เลขที่", "เลขพัสดุ", "รหัสสิ่งของ", "หมายเลขสิ่งของ", "รหัสพัสดุ", "barcode", "tracking", "item")
     status_kw = ("สถานะ", "รายละเอียด", "คำอธิบาย", "เหตุการณ์", "status", "description", "detail")
     date_kw = ("วันที่", "วัน", "date", "timestamp")
     time_kw = ("เวลา", "time")
@@ -233,12 +233,16 @@ def _extract_row_info(
     status_text = ""
     if s_col is not None and s_col < len(row) and row[s_col] is not None:
         status_text = str(row[s_col]).strip()
-    if "รับฝาก" not in status_text and "ใส่ของลงถุง" not in status_text:
+    if (
+        "รับฝาก" not in status_text
+        and "ใส่ของลงถุง" not in status_text
+        and "สิ่งของส่งออกจาก" not in status_text
+    ):
         for cell in row:
             if cell is None:
                 continue
             txt = str(cell).strip()
-            if "รับฝาก" in txt or "ใส่ของลงถุง" in txt:
+            if "รับฝาก" in txt or "ใส่ของลงถุง" in txt or "สิ่งของส่งออกจาก" in txt:
                 status_text = txt
                 break
 
@@ -308,7 +312,7 @@ def analyze_excel(file_path: Path) -> AnalysisResult:
             all_trackings.add(tracking)
 
         is_deposit = "รับฝาก" in status_text
-        is_bagging = "ใส่ของลงถุง" in status_text
+        is_bagging = "ใส่ของลงถุง" in status_text or "สิ่งของส่งออกจาก" in status_text
         if not (is_deposit or is_bagging):
             continue
 

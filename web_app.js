@@ -267,7 +267,7 @@ function parseTimeOnly(val) {
 }
 
 function detectColumns(rows) {
-  const trackingKw = ["เลขที่", "รหัสสิ่งของ", "หมายเลขสิ่งของ", "รหัสพัสดุ", "barcode", "tracking", "item"];
+  const trackingKw = ["เลขที่", "เลขพัสดุ", "รหัสสิ่งของ", "หมายเลขสิ่งของ", "รหัสพัสดุ", "barcode", "tracking", "item"];
   const statusKw = ["สถานะ", "รายละเอียด", "คำอธิบาย", "เหตุการณ์", "status", "description", "detail"];
   const dateKw = ["วันที่", "วัน", "date", "timestamp"];
   const timeKw = ["เวลา", "time"];
@@ -340,11 +340,19 @@ function analyzeRows(rows, filename) {
     if (sCol !== null && row[sCol] != null) {
       statusText = String(row[sCol]).trim();
     }
-    if (!statusText.includes("รับฝาก") && !statusText.includes("ใส่ของลงถุง")) {
+    if (
+      !statusText.includes("รับฝาก") &&
+      !statusText.includes("ใส่ของลงถุง") &&
+      !statusText.includes("สิ่งของส่งออกจาก")
+    ) {
       for (const cell of row) {
         if (cell == null) continue;
         const txt = String(cell).trim();
-        if (txt.includes("รับฝาก") || txt.includes("ใส่ของลงถุง")) {
+        if (
+          txt.includes("รับฝาก") ||
+          txt.includes("ใส่ของลงถุง") ||
+          txt.includes("สิ่งของส่งออกจาก")
+        ) {
           statusText = txt;
           break;
         }
@@ -352,7 +360,8 @@ function analyzeRows(rows, filename) {
     }
 
     const isDeposit = statusText.includes("รับฝาก");
-    const isBagging = statusText.includes("ใส่ของลงถุง");
+    const isBagging =
+      statusText.includes("ใส่ของลงถุง") || statusText.includes("สิ่งของส่งออกจาก");
     if (!isDeposit && !isBagging) continue;
 
     let dt = null;

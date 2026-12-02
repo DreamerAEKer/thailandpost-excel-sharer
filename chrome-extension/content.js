@@ -24,9 +24,11 @@ if (!window.__thpAutoListenerAttached) {
         return el;
       }
     }
-    return candidates.find(
-      (el) => isVisible(el) && (el.textContent || "").includes("ติดตามด้วยใบรับเงิน")
-    ) || null;
+    return (
+      candidates.find(
+        (el) => isVisible(el) && (el.textContent || "").includes("ติดตามด้วยใบรับเงิน")
+      ) || null
+    );
   }
 
   function findReceiptInput() {
@@ -40,7 +42,6 @@ if (!window.__thpAutoListenerAttached) {
 
     if (inputs.length === 0) return null;
 
-    // Prefer input with receipt-related placeholder
     const byPlaceholder = inputs.find((inp) => {
       const ph = (inp.getAttribute("placeholder") || "").toLowerCase();
       return (
@@ -52,7 +53,6 @@ if (!window.__thpAutoListenerAttached) {
     });
     if (byPlaceholder) return byPlaceholder;
 
-    // Otherwise pick the topmost visible input (the search-by-receipt input sits above the filter box)
     inputs.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
     return inputs[0];
   }
@@ -75,7 +75,6 @@ if (!window.__thpAutoListenerAttached) {
 
     if (candidates.length === 0) return null;
 
-    // Pick deepest element (fewest children, smallest area)
     candidates.sort((a, b) => {
       const diff = a.children.length - b.children.length;
       if (diff !== 0) return diff;
@@ -114,13 +113,14 @@ if (!window.__thpAutoListenerAttached) {
     input.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Enter" }));
   }
 
-  function getResultsSignature() {
+  function getResultsSnapshot() {
     const bodyText = document.body ? document.body.innerText || "" : "";
     const countMatch = bodyText.match(/รายการค้นหา\s+\d+\s+รายการ/);
     const codeMatch = bodyText.match(/[A-Z]{2}\d{9}TH/);
-    const countStr = countMatch ? countMatch[0] : "";
-    const codeStr = codeMatch ? codeMatch[0] : "";
-    return `${countStr}|${codeStr}`;
+    return {
+      countStr: countMatch ? countMatch[0] : "",
+      firstCode: codeMatch ? codeMatch[0] : "",
+    };
   }
 
   function isLoadingVisible() {
@@ -133,7 +133,27 @@ if (!window.__thpAutoListenerAttached) {
     return false;
   }
 
-  async function runSearchAndExport(receiptNo) {
+  function waitForCapturedBlob(timeoutMs = 25000) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        window.removeEventListener("message", onMsg);
+        window.postMessage({ type: "THP_ARM_CAPTURE", armed: false }, "*");
+        resolve({ ok: false, error: "หมดเวลารอข้อมูลไฟล์ Excel จากหน้าเว็บ" });
+      }, timeoutMs);
+
+      function onMsg(event) {
+        if (event.source !== window || !event.data) return;
+        if (event.data.source !== "THP_PAGE_CAPTURE") return;
+        clearTimeout(timer);
+        window.removeEventListener("message", onMsg);
+        resolve(event.data);
+      }
+
+      window.addEventListener("message", onMsg);
+    });
+  }
+
+  async function runSearchAndExport(receiptNo, stepIndex = 0) {
     const url = location.href.toLowerCase();
     if (url.includes("/login") || url.includes("/signin")) {
       return { ok: false, error: "กรุณาล็อกอินในหน้าเว็บไปรษณีย์ไทยก่อนครับ" };
@@ -155,13 +175,13 @@ if (!window.__thpAutoListenerAttached) {
       return { ok: false, error: "ไม่พบช่องกรอกเลขที่ใบรับเงินบนหน้าเว็บ" };
     }
 
-    const prevSig = getResultsSignature();
+    const prev = getResultsSnapshot();
 
     input.focus();
     setNativeInputValue(input, "");
-    await sleep(80);
+    await sleep(100);
     setNativeInputValue(input, receiptNo);
-    await sleep(150);
+    await sleep(200);
 
     const searchBtn = findSearchButton();
     if (!searchBtn) {
@@ -170,31 +190,39 @@ if (!window.__thpAutoListenerAttached) {
 
     searchBtn.click();
 
-    // Wait for results to update / settle and Excel button to become visible
-    const deadline = Date.now() + 20000;
-    let settledAfterClick = false;
+    // Wait for results to update cleanly
+    const deadline = Date.now() + 25000;
     let excelBtn = null;
 
-    await sleep(900);
+    await sleep(1000);
     while (Date.now() < deadline) {
       const loading = isLoadingVisible();
-      const curSig = getResultsSignature();
+      const cur = getResultsSnapshot();
       const cand = findExcelButton();
 
       if (!loading && cand) {
-        if (curSig !== prevSig || Date.now() > deadline - 17500) {
-          excelBtn = cand;
-          settledAfterClick = true;
-          break;
+        if (stepIndex > 0) {
+          // On 2nd+ receipt, wait until the first tracking code or count actually changes
+          if (
+            (cur.firstCode && cur.firstCode !== prev.firstCode) ||
+            (cur.countStr && cur.countStr !== prev.countStr)
+          ) {
+            excelBtn = cand;
+            break;
+          }
+        } else {
+          if (cur.firstCode && (cur.firstCode !== prev.firstCode || Date.now() > deadline - 22000)) {
+            excelBtn = cand;
+            break;
+          }
         }
       }
       await sleep(300);
     }
 
-    if (!settledAfterClick || !excelBtn) {
+    if (!excelBtn) {
       excelBtn = findExcelButton();
     }
-
     if (!excelBtn) {
       return {
         ok: false,
@@ -202,8 +230,25 @@ if (!window.__thpAutoListenerAttached) {
       };
     }
 
+    // Extra settle delay so SPA export state matches the newly rendered table
+    await sleep(1200);
+
+    const capturePromise = waitForCapturedBlob(25000);
+    window.postMessage({ type: "THP_ARM_CAPTURE", armed: true }, "*");
+    await sleep(50);
     excelBtn.click();
-    return { ok: true };
+
+    const captured = await capturePromise;
+    window.postMessage({ type: "THP_ARM_CAPTURE", armed: false }, "*");
+
+    if (!captured || !captured.ok || !captured.base64) {
+      return {
+        ok: false,
+        error: captured?.error || `ไม่สามารถจับข้อมูลไฟล์ Excel ของเลขที่ ${receiptNo} ได้`,
+      };
+    }
+
+    return { ok: true, base64: captured.base64 };
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -215,7 +260,7 @@ if (!window.__thpAutoListenerAttached) {
     }
 
     if (message.type === "RUN_SEARCH_AND_EXPORT") {
-      runSearchAndExport(message.receiptNo)
+      runSearchAndExport(message.receiptNo, message.stepIndex || 0)
         .then((res) => sendResponse(res))
         .catch((err) => sendResponse({ ok: false, error: err?.message || String(err) }));
       return true;

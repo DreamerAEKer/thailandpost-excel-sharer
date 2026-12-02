@@ -9,8 +9,8 @@
 </head>
 <body>
   <header class="popup-header">
-    <h1>📦 ไปรษณีย์ไทย Excel Auto</h1>
-    <p>ค้นหา &amp; โหลด Excel อัตโนมัติบน Chrome ที่ล็อกอินไว้</p>
+    <h1>📦 ไปรษณีย์ไทย Excel Auto (ครบจบในตัว)</h1>
+    <p>ดึงข้อมูล • รวมลงทะเบียน+EMS • ตรวจสถานะ • ตั้งชื่อพร้อมส่ง LINE</p>
   </header>
 
   <main class="popup-body">
@@ -59,11 +59,24 @@
 
     <div class="btn-stack">
       <button type="button" id="btnStart" class="btn btn-primary">
-        🚀 เริ่มดึง Excel อัตโนมัติ
+        🚀 เริ่มดึง &amp; รวมไฟล์ Excel อัตโนมัติ
       </button>
-      <button type="button" id="btnOpenWeb" class="btn btn-secondary">
-        🌐 เปิดหน้าเว็บไปรษณีย์ไทย
-      </button>
+      <div class="two-col">
+        <button type="button" id="btnShowFile" class="btn btn-green" disabled>
+          📂 เปิดโฟลเดอร์ไฟล์ (เพื่อส่ง LINE)
+        </button>
+        <button type="button" id="btnOpenWeb" class="btn btn-secondary">
+          🌐 เปิดหน้าเว็บไปรษณีย์
+        </button>
+      </div>
+    </div>
+
+    <div id="remarkPanel" class="remark-panel remark-neutral">
+      <div class="remark-header">
+        <span>หมายเหตุตรวจสอบสถานะ</span>
+        <button type="button" id="btnCopyNote" class="copy-btn" disabled>คัดลอกหมายเหตุ</button>
+      </div>
+      <div id="remarkText" class="remark-text">ยังไม่มีการตรวจสอบ (ระบบจะตรวจอัตโนมัติหลังดึงข้อมูล)</div>
     </div>
 
     <div id="statusBox" class="status-box">
