@@ -404,9 +404,9 @@ function extractRowsFromBase64(base64) {
   return { bytes, rows };
 }
 
-function countUniqueItems(rows) {
-  if (!rows || rows.length === 0) return 0;
+function extractTrackingSet(rows) {
   const codes = new Set();
+  if (!rows || rows.length === 0) return codes;
   for (const row of rows) {
     for (const cell of row) {
       if (cell == null) continue;
@@ -414,7 +414,29 @@ function countUniqueItems(rows) {
       if (m) codes.add(m[0]);
     }
   }
-  return codes.size;
+  return codes;
+}
+
+function countUniqueItems(rows) {
+  return extractTrackingSet(rows).size;
+}
+
+function verifyExportAgainstWeb(label, rows, pageSnapshot) {
+  const issues = [];
+  if (!pageSnapshot) return issues;
+  const trackingSet = extractTrackingSet(rows);
+
+  if (pageSnapshot.expectedCount != null && pageSnapshot.expectedCount !== trackingSet.size) {
+    issues.push(
+      `[รีเช็คหน้าเว็บ - ${label}] จำนวนชิ้นไม่ตรงกัน (หน้าเว็บ ${pageSnapshot.expectedCount} ชิ้น แต่ใน Excel มี ${trackingSet.size} ชิ้น)`
+    );
+  }
+  if (pageSnapshot.firstCode && !trackingSet.has(pageSnapshot.firstCode.toUpperCase())) {
+    issues.push(
+      `[รีเช็คหน้าเว็บ - ${label}] ไม่พบเลขพัสดุแรกจากหน้าเว็บ (${pageSnapshot.firstCode}) ในไฟล์ Excel (อาจเป็นข้อมูลค้างจากรอบก่อน)`
+    );
+  }
+  return issues;
 }
 
 function buildWorkbookBase64(regRows, emsRows, regCount, emsCount, includeCount) {
@@ -525,6 +547,7 @@ async function handleAutoDownload(payload) {
   isAutoRunning = true;
   isCapturingRaw = true;
   const capturedByKey = {};
+  const snapshotByKey = {};
 
   try {
     await ensureScriptsInjected(tab.id);
@@ -556,6 +579,7 @@ async function handleAutoDownload(payload) {
       }
 
       capturedByKey[step.key] = res.base64;
+      snapshotByKey[step.key] = res.pageSnapshot || null;
     }
 
     await setRunState({
@@ -566,9 +590,37 @@ async function handleAutoDownload(payload) {
 
     const regParsed = capturedByKey.reg ? extractRowsFromBase64(capturedByKey.reg) : null;
     const emsParsed = capturedByKey.ems ? extractRowsFromBase64(capturedByKey.ems) : null;
-    const regCount = regParsed ? countUniqueItems(regParsed.rows) : 0;
-    const emsCount = emsParsed ? countUniqueItems(emsParsed.rows) : 0;
+    const regTrackings = regParsed ? extractTrackingSet(regParsed.rows) : new Set();
+    const emsTrackings = emsParsed ? extractTrackingSet(emsParsed.rows) : new Set();
+    const regCount = regTrackings.size;
+    const emsCount = emsTrackings.size;
     const totalCount = regCount + emsCount;
+
+    const regStep = steps.find((s) => s.key === "reg");
+    const emsStep = steps.find((s) => s.key === "ems");
+
+    const crossCheckIssues = [];
+    if (regParsed) {
+      crossCheckIssues.push(
+        ...verifyExportAgainstWeb("ลงทะเบียน", regParsed.rows, snapshotByKey.reg)
+      );
+    }
+    if (emsParsed) {
+      crossCheckIssues.push(
+        ...verifyExportAgainstWeb("EMS", emsParsed.rows, snapshotByKey.ems)
+      );
+    }
+    if (regParsed && emsParsed && regStep?.receiptNo !== emsStep?.receiptNo) {
+      const sameSet =
+        regTrackings.size > 0 &&
+        regTrackings.size === emsTrackings.size &&
+        Array.from(regTrackings).every((code) => emsTrackings.has(code));
+      if (sameSet) {
+        crossCheckIssues.push(
+          `[รีเช็คหน้าเว็บ] ข้อมูลลงทะเบียนและ EMS ซ้ำกันทั้งหมด (${regTrackings.size} ชิ้น) แม้เลขใบรับเงินต่างกัน — กรุณารีเฟรชหน้าเว็บ (F5) แล้วดึงใหม่`
+        );
+      }
+    }
 
     let finalBase64;
     if ((regParsed && emsParsed) || includeCount) {
@@ -583,7 +635,7 @@ async function handleAutoDownload(payload) {
       finalBase64 = capturedByKey.reg || capturedByKey.ems;
     }
 
-    const combinedIssues = [];
+    const combinedIssues = [...crossCheckIssues];
     let totalItems = 0;
     if (regParsed) {
       const r = analyzeRows(regParsed.rows);
@@ -602,8 +654,6 @@ async function handleAutoDownload(payload) {
     isCapturingRaw = false;
     const finalDownloadId = await downloadBase64File(finalBase64, finalFilename);
 
-    const regStep = steps.find((s) => s.key === "reg");
-    const emsStep = steps.find((s) => s.key === "ems");
     await appendExportHistory({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: new Date().toLocaleString("th-TH", {
@@ -623,9 +673,11 @@ async function handleAutoDownload(payload) {
 
     const countLine = `ลงทะเบียน ${regCount} ชิ้น | EMS ${emsCount} ชิ้น | รวม ${totalCount} ชิ้น`;
     const statusText =
-      regParsed && emsParsed
-        ? `✅ สำเร็จครบจบในขั้นตอนเดียว! (${countLine})\n📄 ${finalFilename}`
-        : `✅ ดาวน์โหลดสำเร็จ (${countLine})\n📄 ${finalFilename}`;
+      crossCheckIssues.length > 0
+        ? `⚠️ ดาวน์โหลดแล้วแต่รีเช็คกับหน้าเว็บพบข้อมูลไม่ตรง (${countLine})\n📄 ${finalFilename}`
+        : regParsed && emsParsed
+          ? `✅ สำเร็จครบจบในขั้นตอนเดียว! (${countLine}) • รีเช็คตรงกับหน้าเว็บ ✓\n📄 ${finalFilename}`
+          : `✅ ดาวน์โหลดสำเร็จ (${countLine}) • รีเช็คตรงกับหน้าเว็บ ✓\n📄 ${finalFilename}`;
 
     await setRunState({
       running: false,

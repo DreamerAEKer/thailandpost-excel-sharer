@@ -115,10 +115,11 @@ if (!window.__thpAutoListenerAttached) {
 
   function getResultsSnapshot() {
     const bodyText = document.body ? document.body.innerText || "" : "";
-    const countMatch = bodyText.match(/รายการค้นหา\s+\d+\s+รายการ/);
+    const countMatch = bodyText.match(/รายการค้นหา\s+(\d+)\s+รายการ/);
     const codeMatch = bodyText.match(/[A-Z]{2}\d{9}TH/);
     return {
       countStr: countMatch ? countMatch[0] : "",
+      expectedCount: countMatch ? parseInt(countMatch[1], 10) : null,
       firstCode: codeMatch ? codeMatch[0] : "",
     };
   }
@@ -255,6 +256,8 @@ if (!window.__thpAutoListenerAttached) {
       };
     }
 
+    const pageSnapshot = getResultsSnapshot();
+
     const capturePromise = waitForCapturedBlob(25000);
     window.postMessage({ type: "THP_ARM_CAPTURE", armed: true }, "*");
     await sleep(50);
@@ -270,7 +273,7 @@ if (!window.__thpAutoListenerAttached) {
       };
     }
 
-    return { ok: true, base64: captured.base64 };
+    return { ok: true, base64: captured.base64, pageSnapshot };
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
