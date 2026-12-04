@@ -306,6 +306,14 @@ select:focus {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  user-select: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.history-item.pressing {
+  background: #fef2f2;
+  border-color: #fca5a5;
 }
 
 .history-info {

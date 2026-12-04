@@ -213,6 +213,15 @@ function renderRunState(state) {
   }
 }
 
+async function deleteHistoryEntry(entryId) {
+  if (!entryId) return;
+  const stored = await chrome.storage.local.get({ exportHistory: [] });
+  const current = Array.isArray(stored.exportHistory) ? stored.exportHistory : [];
+  const next = current.filter((item) => item.id !== entryId);
+  await chrome.storage.local.set({ exportHistory: next });
+  renderHistory(next);
+}
+
 function renderHistory(entries) {
   const list = Array.isArray(entries) ? entries : [];
   el.historyList.textContent = "";
@@ -229,6 +238,38 @@ function renderHistory(entries) {
   for (const entry of list) {
     const row = document.createElement("div");
     row.className = "history-item";
+    row.title = "กดค้างเพื่อลบรายการนี้";
+
+    let pressTimer = null;
+    const cancelLongPress = () => {
+      if (pressTimer !== null) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+      row.classList.remove("pressing");
+    };
+
+    row.addEventListener("pointerdown", (event) => {
+      if (event.target.closest("button")) return;
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+
+      cancelLongPress();
+      row.classList.add("pressing");
+      pressTimer = setTimeout(() => {
+        cancelLongPress();
+        const label = entry.filename || "THP_export.xlsx";
+        const confirmed = window.confirm(
+          `ต้องการลบรายการประวัตินี้ออกหรือไม่?\n${label}${entry.timestamp ? ` (${entry.timestamp})` : ""}`
+        );
+        if (confirmed) {
+          void deleteHistoryEntry(entry.id);
+        }
+      }, 650);
+    });
+
+    row.addEventListener("pointerup", cancelLongPress);
+    row.addEventListener("pointerleave", cancelLongPress);
+    row.addEventListener("pointercancel", cancelLongPress);
 
     const info = document.createElement("div");
     info.className = "history-info";
