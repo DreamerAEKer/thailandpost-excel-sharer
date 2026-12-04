@@ -26,6 +26,7 @@ const TEMPLATE_PATTERNS = {
 
 let latestAnalysis = null;
 let latestDownloadId = null;
+let includeCountByTag = {};
 
 const el = {
   regReceiptInput: document.getElementById("regReceiptInput"),
@@ -173,6 +174,7 @@ function updateUI() {
       template: el.templateSelect.value,
       customName: el.customNameInput.value,
       includeCount: Boolean(el.includeCountCheckbox?.checked),
+      includeCountByTag,
     },
   });
 }
@@ -284,7 +286,16 @@ async function initPopup() {
   el.templateSelect.value =
     s.template && (s.template === "custom" || TEMPLATE_PATTERNS[s.template]) ? s.template : "intl";
   el.customNameInput.value = s.customName || "";
-  el.includeCountCheckbox.checked = s.includeCount !== undefined ? Boolean(s.includeCount) : true;
+  includeCountByTag =
+    s.includeCountByTag && typeof s.includeCountByTag === "object"
+      ? { ...s.includeCountByTag }
+      : {};
+  const initialTag = el.tagInput.value.trim().toUpperCase();
+  if (initialTag && initialTag in includeCountByTag) {
+    el.includeCountCheckbox.checked = Boolean(includeCountByTag[initialTag]);
+  } else {
+    el.includeCountCheckbox.checked = s.includeCount !== undefined ? Boolean(s.includeCount) : true;
+  }
 
   const d = getDefaultReceiptDate();
   const yyyy = d.getFullYear();
@@ -308,20 +319,36 @@ async function initPopup() {
   [
     el.regReceiptInput,
     el.emsReceiptInput,
-    el.tagInput,
     el.receiptDateInput,
     el.templateSelect,
     el.customNameInput,
-    el.includeCountCheckbox,
   ].forEach((node) => {
     node.addEventListener("input", updateUI);
     node.addEventListener("change", updateUI);
   });
 
+  const handleTagChanged = () => {
+    const t = el.tagInput.value.trim().toUpperCase();
+    if (t && t in includeCountByTag) {
+      el.includeCountCheckbox.checked = Boolean(includeCountByTag[t]);
+    }
+    updateUI();
+  };
+  el.tagInput.addEventListener("input", handleTagChanged);
+  el.tagInput.addEventListener("change", handleTagChanged);
+
+  el.includeCountCheckbox.addEventListener("change", () => {
+    const t = el.tagInput.value.trim().toUpperCase();
+    if (t) {
+      includeCountByTag[t] = Boolean(el.includeCountCheckbox.checked);
+    }
+    updateUI();
+  });
+
   el.pillButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
       el.tagInput.value = btn.dataset.tag || "";
-      updateUI();
+      handleTagChanged();
     });
   });
 
