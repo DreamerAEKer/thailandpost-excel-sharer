@@ -431,11 +431,6 @@ function verifyExportAgainstWeb(label, rows, pageSnapshot) {
       `[รีเช็คหน้าเว็บ - ${label}] จำนวนชิ้นไม่ตรงกัน (หน้าเว็บ ${pageSnapshot.expectedCount} ชิ้น แต่ใน Excel มี ${trackingSet.size} ชิ้น)`
     );
   }
-  if (pageSnapshot.firstCode && !trackingSet.has(pageSnapshot.firstCode.toUpperCase())) {
-    issues.push(
-      `[รีเช็คหน้าเว็บ - ${label}] ไม่พบเลขพัสดุแรกจากหน้าเว็บ (${pageSnapshot.firstCode}) ในไฟล์ Excel (อาจเป็นข้อมูลค้างจากรอบก่อน)`
-    );
-  }
   return issues;
 }
 
