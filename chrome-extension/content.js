@@ -130,6 +130,14 @@ if (!window.__thpAutoListenerAttached) {
     for (const el of loaders) {
       if (isVisible(el)) return true;
     }
+    const textEls = document.querySelectorAll("div, span, p");
+    for (const el of textEls) {
+      if (!isVisible(el)) continue;
+      const txt = (el.textContent || "").trim();
+      if (/^(loading\s*\.{0,3}|กำลังโหลด\s*\.{0,3})$/i.test(txt)) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -176,6 +184,7 @@ if (!window.__thpAutoListenerAttached) {
     }
 
     const prev = getResultsSnapshot();
+    const hadPreviousResults = Boolean(prev.firstCode || prev.countStr);
 
     input.focus();
     setNativeInputValue(input, "");
@@ -191,7 +200,7 @@ if (!window.__thpAutoListenerAttached) {
     searchBtn.click();
 
     // Wait for results to update cleanly
-    const deadline = Date.now() + 25000;
+    const deadline = Date.now() + 30000;
     let excelBtn = null;
 
     await sleep(1000);
@@ -201,8 +210,8 @@ if (!window.__thpAutoListenerAttached) {
       const cand = findExcelButton();
 
       if (!loading && cand) {
-        if (stepIndex > 0) {
-          // On 2nd+ receipt, wait until the first tracking code or count actually changes
+        if (hadPreviousResults) {
+          // Wait until the first tracking code or count actually changes from previous results
           if (
             (cur.firstCode && cur.firstCode !== prev.firstCode) ||
             (cur.countStr && cur.countStr !== prev.countStr)
@@ -210,20 +219,27 @@ if (!window.__thpAutoListenerAttached) {
             excelBtn = cand;
             break;
           }
-        } else {
-          if (cur.firstCode && (cur.firstCode !== prev.firstCode || Date.now() > deadline - 15000)) {
-            excelBtn = cand;
-            break;
-          }
+        } else if (cur.firstCode || cur.countStr) {
+          excelBtn = cand;
+          break;
         }
       }
       await sleep(300);
     }
 
     if (!excelBtn) {
-      excelBtn = findExcelButton();
-    }
-    if (!excelBtn) {
+      if (isLoadingVisible()) {
+        return {
+          ok: false,
+          error: `หน้าเว็บยังโหลดข้อมูลของใบรับเงิน ${receiptNo} ไม่เสร็จ (Loading ค้าง) กรุณารีเฟรชหน้าเว็บ (F5) แล้วลองใหม่`,
+        };
+      }
+      if (hadPreviousResults) {
+        return {
+          ok: false,
+          error: `ผลลัพธ์บนหน้าเว็บยังไม่เปลี่ยนจากรายการก่อนหน้าสำหรับใบรับเงิน ${receiptNo} (ป้องกันการดึงข้อมูลซ้ำ) กรุณารีเฟรชหน้าเว็บ (F5) แล้วลองใหม่`,
+        };
+      }
       return {
         ok: false,
         error: `ไม่พบปุ่ม Excel หลังค้นหาเลขที่ ${receiptNo} (กรุณาตรวจสอบเลขที่ใบรับเงิน)`,
@@ -232,6 +248,12 @@ if (!window.__thpAutoListenerAttached) {
 
     // Extra settle delay so SPA export state matches the newly rendered table
     await sleep(1200);
+    if (isLoadingVisible()) {
+      return {
+        ok: false,
+        error: `หน้าเว็บยังโหลดข้อมูลของใบรับเงิน ${receiptNo} ไม่เสร็จ (Loading ค้าง) กรุณารีเฟรชหน้าเว็บ (F5) แล้วลองใหม่`,
+      };
+    }
 
     const capturePromise = waitForCapturedBlob(25000);
     window.postMessage({ type: "THP_ARM_CAPTURE", armed: true }, "*");
