@@ -252,7 +252,9 @@ function analyzeRows(rows) {
         }
       }
     }
-    if (tracking) allTrackings.add(tracking);
+    if (tracking && TRACKING_RE.test(tracking.toUpperCase())) {
+      allTrackings.add(tracking.toUpperCase());
+    }
 
     let statusText = "";
     if (sCol !== null && row[sCol] != null) {

@@ -211,7 +211,7 @@ if (!window.__thpAutoListenerAttached) {
             break;
           }
         } else {
-          if (cur.firstCode && (cur.firstCode !== prev.firstCode || Date.now() > deadline - 22000)) {
+          if (cur.firstCode && (cur.firstCode !== prev.firstCode || Date.now() > deadline - 15000)) {
             excelBtn = cand;
             break;
           }
