@@ -58,10 +58,26 @@ function getDefaultReceiptDate(today = new Date()) {
 }
 
 function getSelectedDate() {
-  const raw = el.receiptDateInput.value || "";
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
-  if (m) {
-    return new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+  const raw = (el.receiptDateInput.value || "").trim();
+  const dmy = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$/.exec(raw);
+  if (dmy) {
+    const day = parseInt(dmy[1], 10);
+    const month = parseInt(dmy[2], 10);
+    let year = parseInt(dmy[3], 10);
+    if (year < 100) year = year >= 40 ? 2500 + year : 2000 + year;
+    if (year > 2400) year -= 543;
+    const candidate = new Date(year, month - 1, day);
+    if (
+      candidate.getFullYear() === year &&
+      candidate.getMonth() === month - 1 &&
+      candidate.getDate() === day
+    ) {
+      return candidate;
+    }
+  }
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (iso) {
+    return new Date(parseInt(iso[1], 10), parseInt(iso[2], 10) - 1, parseInt(iso[3], 10));
   }
   return getDefaultReceiptDate();
 }
@@ -274,7 +290,7 @@ async function initPopup() {
   const yyyy = d.getFullYear();
   const mm = String(d.getMonth() + 1).padStart(2, "0");
   const dd = String(d.getDate()).padStart(2, "0");
-  el.receiptDateInput.value = `${yyyy}-${mm}-${dd}`;
+  el.receiptDateInput.value = `${dd}/${mm}/${yyyy}`;
 
   updateUI();
   renderHistory(data.exportHistory);
